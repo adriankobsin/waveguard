@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { buildTrafficSeries, dashboardStatus, dashboardCategory } from "../src/lib/systemData/dashboardMetrics.js";
 
-assert.equal(dashboardStatus({ status: "installed" }), "online");
-assert.equal(dashboardStatus({ status: "unknown" }), "online");
-assert.equal(dashboardStatus({ status: "unknown", telemetry: { lanStatus: "degraded" } }), "online");
+assert.equal(dashboardStatus({ status: "installed" }), "unknown");
+assert.equal(dashboardStatus({ status: "unknown" }), "unknown");
+assert.equal(dashboardStatus({ status: "online" }), "online");
+assert.equal(dashboardStatus({ status: "unknown", telemetry: { lanStatus: "degraded" } }), "unknown");
 assert.equal(dashboardStatus({ status: "offline" }), "offline");
-assert.equal(dashboardStatus({ status: "unknown", telemetry: { lanStatus: "down" } }), "offline");
+assert.equal(dashboardStatus({ status: "unknown", telemetry: { lanStatus: "down" } }), "unknown");
 assert.equal(dashboardStatus({ status: "warning", telemetry: { lanStatus: "degraded" } }), "warning");
 assert.equal(dashboardCategory({ category: "Server" }), "network");
 assert.equal(dashboardCategory({ category: "Router" }), "network");
@@ -54,3 +55,16 @@ assert.equal(empty.hasTraffic, false);
 
 console.log("dashboard metrics OK");
 console.log(JSON.stringify({ current, live: result.live }, null, 2));
+
+{
+  const { appendTrafficHourly } = await import("../src/lib/snmp/snmpSwitchProfiles.js");
+  const now = Date.parse("2026-12-07T05:30:00");
+  let rows = appendTrafficHourly(null, 10, 2, now);
+  rows = appendTrafficHourly({ trafficHourly: rows }, 30, 4, now + 60_000);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].n, 2);
+  const series = buildTrafficSeries({ profiles: [{ id: "a", lastPoll: { trafficHourly: rows, ports: [] } }] }, now + 120_000);
+  assert.equal(series.series[23].inMbps, 20);
+  assert.equal(series.series[23].outMbps, 3);
+  console.log("hourly traffic OK");
+}

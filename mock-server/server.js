@@ -113,6 +113,7 @@ import { loadPersistedDb, queueSave, flushSave, pingAllOnStartup } from "./persi
 import { config } from "./lib/config.js";
 import { createAuth, sanitizeUser } from "./lib/auth.js";
 import { registerStandaloneFeatures, serveFrontend } from "./lib/standalone.js";
+import { repairEquipmentData } from "./lib/dataRepair.js";
 import { addClient, broadcast, clientCount } from "./events.js";
 import { listLanIPv4Addresses, buildPublicOrigin } from "./lanAccess.js";
 import { getDb, seedTypes, listTypes, listConfigs, getConfig, createConfig, updateConfig, deleteConfig, logEvent, getLogs, getDashboardStats, getCategories } from "./db/database.js";
@@ -259,6 +260,17 @@ const db = {
 const persisted = loadPersistedDb();
 if (persisted) {
   Object.assign(db, persisted);
+  {
+    const switchRow = (db.systemSettings || []).find((s) => s.key === SNMP_SWITCHES_SETTINGS_KEY);
+    if (switchRow && typeof switchRow.value === "string") {
+      try { switchRow.value = JSON.parse(switchRow.value); } catch { /* leave as is */ }
+    }
+    const report = repairEquipmentData(db, { switchProfiles: switchRow?.value?.profiles || [] });
+    if (Object.values(report).some(Boolean)) {
+      console.log("[waveguard] Equipment data repaired:", JSON.stringify(report));
+      queueSave(db);
+    }
+  }
   db.equipment.forEach(e => { e.status = "unknown"; });
   pingAllOnStartup(db.equipment).catch(() => {});
 }
@@ -1136,6 +1148,8 @@ async function pollProfileAndSave(profile) {
           snmpVersion: profile.snmpVersion === "3" ? "3" : "2c",
         });
         poll = mergeCiscoIntoPoll(poll, snapshot, eq);
+      } else if (!poll?.ports?.some((p) => p.status === "up")) {
+        poll = { ...poll, error: `No SSH login saved for ${opts.ip}. Add it in Core Network → Switches, or set the switch's SNMP community.` };
       }
     } catch (err) {
       console.warn("[pollProfileAndSave] Cisco enrich failed:", err.message);
@@ -3918,6 +3932,98 @@ app.use("/api/hvac", createHVACRouter());
 app.use("/cws/api", createCrestronGatewayRouter());
 
 // ---- Standalone features (monitors, alerts, network tools, host health, config backups) ----
+// ---- Switches and wireless controllers live in one list ----
+// A Cisco switch or WLC added with its login also becomes an Equipment row and
+// (for switches) a Core Network profile, so it shows up everywhere at once.
+function reconcileNetworkDevices() {
+  let changed = false;
+  const now = new Date().toISOString();
+  const ensureEquipment = (host, fields) => {
+    let eq = db.equipment.find((e) => String(e.ip || "").trim() === host);
+    if (!eq) {
+      eq = { id: `dev-${crypto.randomUUID()}`, ip: host, status: "unknown", created_date: now, updated_date: now, inventoryOnly: false, waveguardClassification: "monitored", ...fields };
+      db.equipment.push(eq);
+      changed = true;
+    } else if (eq.category !== "Network" && fields.category === "Network") {
+      eq.category = "Network";
+      changed = true;
+    }
+    return eq;
+  };
+
+  const switchesRow = db.systemSettings.find((s) => s.key === NETWORK_CISCO_SWITCHES_KEY);
+  const ciscoSwitches = getStoredCiscoSwitches().switches.filter((sw) => sw.host);
+  const fleet = getSnmpSwitchesState();
+  let fleetChanged = false;
+  for (const sw of ciscoSwitches) {
+    const sys = sw.system || {};
+    const eq = ensureEquipment(sw.host, {
+      name: sw.label || sys.hostname || `Cisco switch ${sw.host}`,
+      make: "Cisco",
+      vendor: "Cisco",
+      model: sys.model || "Cisco switch",
+      category: "Network",
+      notes: "Added from Core Network → Switches",
+    });
+    if (sw.equipmentId !== eq.id && switchesRow) {
+      const raw = typeof switchesRow.value === "string" ? JSON.parse(switchesRow.value) : switchesRow.value;
+      const stored = raw?.switches?.find((x) => x.id === sw.id);
+      if (stored) {
+        stored.equipmentId = eq.id;
+        if (typeof switchesRow.value === "string") switchesRow.value = JSON.stringify(raw);
+        changed = true;
+      }
+    }
+    if (!fleet.profiles.some((p) => p.equipmentId === eq.id)) {
+      fleet.profiles.push(normalizeSnmpSwitchProfile({
+        id: profileIdForEquipment(eq.id),
+        equipmentId: eq.id,
+        location: eq.location || "",
+        ...buildDefaultProfileFields({ ...eq, make: "Cisco" }),
+        deviceRole: "switch",
+        integrationVendor: "cisco",
+        pollMethod: "cisco_ssh",
+        enabled: true,
+      }));
+      fleetChanged = true;
+    }
+  }
+  if (fleetChanged) {
+    saveSnmpSwitchesState(fleet);
+    changed = true;
+  }
+
+  for (const wlc of getStoredCiscoWlcControllers().controllers.filter((c) => c.host)) {
+    ensureEquipment(wlc.host, {
+      name: wlc.label || wlc.controller?.name || `Wireless controller ${wlc.host}`,
+      make: "Cisco",
+      vendor: "Cisco",
+      model: wlc.controller?.model || "Catalyst 9800 WLC",
+      category: "Network",
+      notes: "Added from Core Network → Wireless controllers",
+    });
+  }
+
+  if (changed) queueSave(db);
+  return changed;
+}
+reconcileNetworkDevices();
+app.post("/api/apps/:appId/functions/syncNetworkDevices", (_req, res) => {
+  try {
+    const changed = reconcileNetworkDevices();
+    res.json({ success: true, changed, profiles: getSnmpSwitchesState().profiles.length });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+setInterval(() => {
+  try {
+    if (reconcileNetworkDevices()) broadcast("data-changed", { reason: "network-devices" });
+  } catch (err) {
+    console.warn("[waveguard] Switch/WLC sync failed:", err.message);
+  }
+}, 30_000).unref();
+
 standalone = registerStandaloneFeatures(app, {
   db,
   auth,

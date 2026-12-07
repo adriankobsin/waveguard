@@ -49,3 +49,47 @@ describe("Cisco parsers", () => {
     expect(pick({ Device: { StreamTransmit: { Streams: [{ multicastaddress: "239.8.0.1" }] } } }, "MulticastAddress")).toBe("239.8.0.1");
   });
 });
+
+describe("Cisco traffic counters", () => {
+  it("reads InOctets/OutOctets from IOS-XE's two tables", () => {
+    const raw = [
+      "Port            InOctets    InUcastPkts    InMcastPkts    InBcastPkts",
+      "Gi1/0/1        125000000         1000             10              1",
+      "Gi1/0/2                0            0              0              0",
+      "",
+      "Port           OutOctets   OutUcastPkts   OutMcastPkts   OutBcastPkts",
+      "Gi1/0/1         25000000          900             20              2",
+    ].join("\n");
+    const rows = t.parseOctetCounters(raw);
+    expect(rows.find((r) => r.port === "Gi1/0/1")).toMatchObject({ inOctets: 125000000, outOctets: 25000000 });
+    expect(rows).toHaveLength(2);
+  });
+
+  it("reads the single CBS table and turns two readings into Mbps", () => {
+    const raw1 = "Port  InUcastPkts InMcastPkts InBcastPkts InOctets\ngi1/0/1 1 1 1 1000\n\nPort OutUcastPkts OutMcastPkts OutBcastPkts OutOctets\ngi1/0/1 1 1 1 0";
+    const raw2 = "Port  InUcastPkts InMcastPkts InBcastPkts InOctets\ngi1/0/1 1 1 1 12501000\n\nPort OutUcastPkts OutMcastPkts OutBcastPkts OutOctets\ngi1/0/1 1 1 1 1250000";
+    const rates = t.trafficRates({ at: 0, rows: t.parseOctetCounters(raw1) }, { at: 10_000, rows: t.parseOctetCounters(raw2) });
+    const r = [...rates.values()][0];
+    expect(r.inMbps).toBe(10);
+    expect(r.outMbps).toBe(1);
+  });
+
+  it("treats a counter reset as zero traffic", () => {
+    const rates = t.trafficRates({ at: 0, rows: [{ port: "Gi1/0/1", inOctets: 500, outOctets: 500 }] }, { at: 1000, rows: [{ port: "Gi1/0/1", inOctets: 10, outOctets: 10 }] });
+    expect([...rates.values()][0]).toEqual({ inMbps: 0, outMbps: 0 });
+  });
+});
+
+describe("Cisco show version", () => {
+  it("reads the IOS-XE model number, not 'Revision'", () => {
+    const version = [
+      "Cisco IOS XE Software, Version 17.15.05",
+      "Model Revision Number              : B0",
+      "Motherboard Revision Number        : A0",
+      "Model Number                       : C9300L-48P-4G",
+      "System Serial Number               : FVH2923LCXJ",
+    ].join("\n");
+    const sys = t.parseSystem({ version, system: "", hostname: "", host: "10.0.0.1", platform: "ios-xe" });
+    expect(sys.model).toBe("C9300L-48P-4G");
+  });
+});

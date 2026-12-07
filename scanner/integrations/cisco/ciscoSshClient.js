@@ -427,6 +427,12 @@ export class CiscoSshClient extends EventEmitter {
     return parseMulticast({ status, querier, groups });
   }
 
+  async getOctetCounters() {
+    await this.ensurePlatform();
+    const raw = await this.runCommand("show interfaces counters");
+    return { at: Date.now(), rows: parseOctetCounters(raw) };
+  }
+
   async getErrorCounters() {
     await this.ensurePlatform();
     const raw = await this.runCommand("show interfaces counters errors");
@@ -504,7 +510,7 @@ export class CiscoSshClient extends EventEmitter {
       await this.connect();
     }
     await this.ensurePlatform();
-    const [system, interfaces, macs, neighbors, vlans, multicast, errors] = await Promise.all([
+    const [system, interfaces, macs, neighbors, vlans, multicast, errors, counters] = await Promise.all([
       this.getSystem(),
       this.getInterfaces(),
       this.getMacTable(),
@@ -512,7 +518,25 @@ export class CiscoSshClient extends EventEmitter {
       this.getVlans().catch(() => []),
       this.getMulticast().catch(() => null),
       this.getErrorCounters().catch(() => []),
+      this.getOctetCounters().catch(() => null),
     ]);
+    // Traffic: compare byte counters with a reading at least 20 s older, so two
+    // polls a few seconds apart (dashboard + Core Network) don't read as 0 Mbps.
+    let rates = this._lastRates || new Map();
+    if (counters?.rows?.length) {
+      if (!this._lastCounters || counters.at - this._lastCounters.at >= 20_000) {
+        if (this._lastCounters) rates = trafficRates(this._lastCounters, counters);
+        this._lastCounters = counters;
+        this._lastRates = rates;
+      }
+    }
+    for (const p of interfaces) {
+      const r = rates.get(shortPortName(p.name));
+      if (r) {
+        p.inMbps = r.inMbps;
+        p.outMbps = r.outMbps;
+      }
+    }
     // Attach error counters to their ports so the UI shows them in one row.
     const errByPort = new Map(errors.map((e) => [shortPortName(e.port), e]));
     for (const p of interfaces) {
@@ -612,7 +636,12 @@ function parseSystem({ version, system, hostname, host, platform = "smb" }) {
   if (m1) out.firmware = m1[1];
   const m2 = version.match(/(?:System\s+S\/?N|S\/?N|Serial\s+Number)\s*:?\s*([A-Z0-9]+)/i);
   if (m2) out.serial = m2[1];
-  const m3 = version.match(/(?:PID|Model\s*Number|Model)\s*:?\s*([A-Z0-9-]+)/i);
+  // IOS-XE prints "Model Revision Number : B0" before "Model Number : C9300L-…",
+  // so look for the specific labels first.
+  const m3 =
+    version.match(/Model\s*Number\s*:\s*([A-Z0-9][A-Z0-9-]+)/i) ||
+    version.match(/\bPID\s*:?\s*([A-Z0-9][A-Z0-9-]+)/i) ||
+    version.match(/^\s*Model\s*:\s*([A-Z0-9][A-Z0-9-]+)/im);
   if (m3) out.model = m3[1];
   const m3b = version.match(/\bcisco\s+(C\d[\w-]+)\s+\(/i);
   if (!out.model && m3b) out.model = m3b[1];
@@ -988,7 +1017,46 @@ function parseErrorCounters(raw) {
   return out;
 }
 
-export const __test = { parseInterfaces, parseMacTable, parseVlans, parseMulticast, parseErrorCounters, parseIosXeSpeed };
+/**
+ * Byte counters from `show interfaces counters`. IOS-XE prints one table with
+ * InOctets and a second with OutOctets; CBS/SMB prints both in one table and
+ * orders columns differently. Columns are found by their header name.
+ */
+function parseOctetCounters(raw) {
+  const byPort = new Map();
+  let cols = null;
+  for (const line of String(raw || "").split(/\r?\n/)) {
+    const cells = line.trim().split(/\s+/);
+    if (/^port$/i.test(cells[0] || "")) {
+      cols = { in: cells.findIndex((c) => /^InOctets$/i.test(c)), out: cells.findIndex((c) => /^OutOctets$/i.test(c)) };
+      continue;
+    }
+    if (!cols || !/^(?:gi|te|tw|fa|xg|fo|hu|po)\S*\d$/i.test(cells[0] || "")) continue;
+    const row = byPort.get(cells[0]) || { port: cells[0], inOctets: null, outOctets: null };
+    if (cols.in > 0 && /^\d+$/.test(cells[cols.in] || "")) row.inOctets = Number(cells[cols.in]);
+    if (cols.out > 0 && /^\d+$/.test(cells[cols.out] || "")) row.outOctets = Number(cells[cols.out]);
+    byPort.set(cells[0], row);
+  }
+  return [...byPort.values()];
+}
+
+/** Mbps per port from two counter readings. Counter resets give 0, not a spike. */
+function trafficRates(prev, next) {
+  if (!prev || !next || next.at <= prev.at) return new Map();
+  const seconds = (next.at - prev.at) / 1000;
+  const before = new Map(prev.rows.map((r) => [shortPortName(r.port), r]));
+  const rates = new Map();
+  for (const r of next.rows) {
+    const key = shortPortName(r.port);
+    const old = before.get(key);
+    if (!old) continue;
+    const mbps = (a, b) => (a == null || b == null || b < a ? 0 : Math.round(((b - a) * 8) / seconds / 1e4) / 100);
+    rates.set(key, { inMbps: mbps(old.inOctets, r.inOctets), outMbps: mbps(old.outOctets, r.outOctets) });
+  }
+  return rates;
+}
+
+export const __test = { parseSystem, parseInterfaces, parseMacTable, parseVlans, parseMulticast, parseErrorCounters, parseIosXeSpeed, parseOctetCounters, trafficRates };
 
 function pickValue(text, regex) {
   const m = text.match(regex);

@@ -206,6 +206,17 @@ export function createMonitorEngine({ db, queueSave, broadcast, getVesselName })
   const timers = new Map();
   const running = new Set();
 
+  /** Equipment rows show what their ping monitor last saw (by IP), not a guess. */
+  function syncEquipmentStatus(m, status) {
+    if (m.type !== "ping" || (status !== "up" && status !== "down")) return;
+    const target = String(m.target || "").trim();
+    for (const eq of db.equipment || []) {
+      if (String(eq.ip || "").trim() !== target) continue;
+      eq.status = status === "up" ? "online" : "offline";
+      eq.telemetry = { ...(eq.telemetry || {}), lanStatus: status, lastSeen: status === "up" ? m.lastCheck : eq.telemetry?.lastSeen };
+    }
+  }
+
   function inMaintenance(m) {
     const global = db.systemSettings?.find((s) => s.key === "maintenance-window")?.value;
     const until = [m.maintenanceUntil, global?.until].filter(Boolean).map((d) => new Date(d).getTime());
@@ -248,6 +259,7 @@ export function createMonitorEngine({ db, queueSave, broadcast, getVesselName })
         if (m.failCount > m.retries) next = "down";
         else if (prevStatus === "pending") next = "pending";
       }
+      syncEquipmentStatus(m, next);
       const maintenance = inMaintenance(m);
       if (next !== prevStatus) {
         m.status = next;
@@ -331,6 +343,8 @@ export function createMonitorEngine({ db, queueSave, broadcast, getVesselName })
   }
 
   function start() {
+    // Until the first round of checks lands, show each device's last known state.
+    for (const m of db.monitors) syncEquipmentStatus(m, m.status);
     db.monitors.forEach(schedule);
     pruneHistory();
     setInterval(pruneHistory, 6 * 3600 * 1000).unref();

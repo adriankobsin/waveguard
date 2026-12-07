@@ -550,7 +550,7 @@ export default function SnmpSwitchSettingsDrawer({
             </div>
             <p className="text-[10px] text-muted-foreground">
               SSH password is managed on the dedicated{" "}
-              <Link to="/snmp?tab=cisco" className="text-sky-400 hover:underline">
+              <Link to="/snmp?tab=switches" className="text-sky-400 hover:underline">
                 Cisco Switches
               </Link>{" "}
               page. This profile picks credentials up automatically once you add the switch there.

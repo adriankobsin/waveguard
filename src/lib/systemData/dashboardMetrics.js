@@ -2,18 +2,17 @@ const ONLINE = new Set(["online", "up", "ok", "active", "healthy", "installed", 
 const OFFLINE = new Set(["offline", "down", "failed", "unreachable", "fault", "critical"]);
 const WARNING = new Set(["warning", "degraded", "alarm", "degraded-link"]);
 
-/** Map inventory and probe statuses onto the dashboard's three states. */
+/**
+ * Map an equipment row onto online / offline / warning / unknown.
+ * Status comes from the row's ping check (the server copies each result onto
+ * the row). Rows nobody checks stay "unknown" instead of being counted as online.
+ */
 export function dashboardStatus(eq) {
   const raw = String(eq?.status || "").trim().toLowerCase();
-  const lan = String(eq?.telemetry?.lanStatus || "").trim().toLowerCase();
-  if (OFFLINE.has(raw) || lan === "down") return "offline";
+  if (OFFLINE.has(raw)) return "offline";
   if (WARNING.has(raw)) return "warning";
-  // Inventory rows are stored as unknown/installed with a placeholder lanStatus
-  // of "degraded". That placeholder is not a measured fault.
-  if (lan === "degraded" && raw && raw !== "unknown" && raw !== "installed" && !ONLINE.has(raw)) {
-    return "warning";
-  }
-  return "online";
+  if (ONLINE.has(raw) && raw !== "installed" && raw !== "present") return "online";
+  return "unknown";
 }
 
 /** Fold spreadsheet categories into the dashboard buckets. */
@@ -83,6 +82,15 @@ export function buildTrafficSeries(snmpSwitches, now = Date.now()) {
   const latestBySwitch = new Map();
 
   for (const profile of profiles) {
+    const hourly = profile.lastPoll?.trafficHourly || [];
+    if (hourly.length) {
+      for (const row of hourly) {
+        const bucketIndex = buckets.findIndex((b) => b.start === row.hourStart);
+        if (bucketIndex < 0 || !row.n) continue;
+        latestBySwitch.set(`${profile.id || profile.equipmentId || "sw"}:${bucketIndex}`, { n: row.n, inSum: row.inSum, outSum: row.outSum });
+      }
+      continue;
+    }
     const hist = profile.lastPoll?.trafficHistory || [];
     const intervalMs = Math.max(5, Number(profile.pollIntervalSec) || 30) * 1000;
     hist.forEach((sample, idx) => {
@@ -92,15 +100,16 @@ export function buildTrafficSeries(snmpSwitches, now = Date.now()) {
       const bucketIndex = buckets.findIndex((b) => b.start === start);
       if (bucketIndex < 0) return;
       const key = `${profile.id || profile.equipmentId || "sw"}:${bucketIndex}`;
-      const prev = latestBySwitch.get(key);
-      if (!prev || t >= prev.t) {
-        latestBySwitch.set(key, {
-          t,
-          inMbps: Number(sample.inMbps) || 0,
-          outMbps: Number(sample.outMbps) || 0,
-        });
-      }
+      const acc = latestBySwitch.get(key) || { n: 0, inSum: 0, outSum: 0 };
+      acc.n += 1;
+      acc.inSum += Number(sample.inMbps) || 0;
+      acc.outSum += Number(sample.outMbps) || 0;
+      latestBySwitch.set(key, acc);
     });
+  }
+  // Each switch contributes its average for the hour.
+  for (const [key, acc] of latestBySwitch) {
+    latestBySwitch.set(key, { inMbps: acc.inSum / acc.n, outMbps: acc.outSum / acc.n });
   }
 
   const hourTotals = new Map();

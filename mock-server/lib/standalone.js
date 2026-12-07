@@ -16,6 +16,95 @@ import { createConfigBackups } from "./configBackups.js";
 import { extractPersistentState } from "../persistence.js";
 import { createAvFlow, AV_FLOW_SETTINGS_KEY } from "./avFlow.js";
 
+export const WAN_MONITOR_GROUP = "WAN";
+
+function subnetOf(ip) {
+  const parts = String(ip || "").split(".");
+  return parts.length === 4 ? `${parts.slice(0, 3).join(".")}.x` : "other";
+}
+
+/** Plain-language dashboard figures, all taken from the live monitor checks. */
+export function buildDashboardSummary(db, now = Date.now()) {
+  const monitors = (db.monitors || []).filter((m) => m.group !== WAN_MONITOR_GROUP);
+  const counts = { total: monitors.length, up: 0, down: 0, pending: 0, paused: 0 };
+  for (const m of monitors) counts[m.status] = (counts[m.status] || 0) + 1;
+
+  const bySubnet = new Map();
+  for (const m of monitors) {
+    const key = subnetOf(m.target);
+    const row = bySubnet.get(key) || { subnet: key, total: 0, down: 0 };
+    row.total += 1;
+    if (m.status === "down") row.down += 1;
+    bySubnet.set(key, row);
+  }
+  const downBySubnet = [...bySubnet.values()].filter((r) => r.down > 0).sort((a, b) => b.down - a.down);
+
+  const monitoredIps = new Set(monitors.map((m) => String(m.target || "").trim()));
+  const equipment = db.equipment || [];
+  const withIp = equipment.filter((e) => String(e.ip || "").trim());
+  const notMonitored = withIp.filter((e) => !monitoredIps.has(String(e.ip).trim()));
+
+  const dayAgo = now - 24 * 3600 * 1000;
+  const recent = (db.alertEvents || []).filter((e) => new Date(e.ts).getTime() >= dayAgo && e.monitorId);
+  const longestDown = monitors
+    .filter((m) => m.status === "down")
+    .sort((a, b) => new Date(a.lastChange || 0) - new Date(b.lastChange || 0))
+    .slice(0, 8)
+    .map((m) => ({ id: m.id, name: m.name, target: m.target, since: m.lastChange }));
+
+  const wanMonitor = (db.monitors || []).find((m) => m.group === WAN_MONITOR_GROUP);
+  let wan = null;
+  if (wanMonitor) {
+    const hours = Array.from({ length: 24 }, (_, i) => {
+      const start = new Date(now - (23 - i) * 3600 * 1000);
+      start.setMinutes(0, 0, 0);
+      return { start: start.getTime(), hour: `${String(start.getHours()).padStart(2, "0")}:00`, ms: [], checks: 0, fails: 0 };
+    });
+    let history = [];
+    try {
+      history = getHistory(wanMonitor.id, 24);
+    } catch {
+      history = [];
+    }
+    for (const h of history) {
+      const bucket = [...hours].reverse().find((b) => h.ts >= b.start);
+      if (!bucket) continue;
+      bucket.checks += 1;
+      if (h.up && h.ms != null) bucket.ms.push(h.ms);
+      else if (!h.up) bucket.fails += 1;
+    }
+    wan = {
+      monitorId: wanMonitor.id,
+      target: wanMonitor.target,
+      status: wanMonitor.status,
+      lastMs: wanMonitor.lastMs,
+      series: hours.map((b) => ({
+        hour: b.hour,
+        latency: b.ms.length ? Math.round((b.ms.reduce((a, x) => a + x, 0) / b.ms.length) * 10) / 10 : null,
+        lossPct: b.checks ? Math.round((b.fails / b.checks) * 100) : null,
+      })),
+    };
+  }
+
+  return {
+    monitors: counts,
+    downBySubnet,
+    longestDown,
+    equipment: {
+      total: equipment.length,
+      withIp: withIp.length,
+      notMonitored: notMonitored.length,
+      inventoryOnly: equipment.length - withIp.length,
+    },
+    last24h: {
+      wentDown: recent.filter((e) => e.status === "down").length,
+      cameBack: recent.filter((e) => e.status === "up").length,
+    },
+    wan,
+    generatedAt: new Date(now).toISOString(),
+  };
+}
+
 export function registerStandaloneFeatures(app, { db, auth, queueSave, broadcast, getCiscoSwitchClient, getSettingValue, getCiscoTargets }) {
   const save = () => queueSave(db);
   const vesselName = () => getSettingValue?.("general")?.name || "";
@@ -54,6 +143,17 @@ export function registerStandaloneFeatures(app, { db, auth, queueSave, broadcast
   // ---------------------------------------------------------------- monitors
   const monitors = createMonitorEngine({ db, queueSave: save, broadcast, getVesselName: vesselName });
   monitors.start();
+
+  // WAN latency needs something outside the vessel to ping. Add it once.
+  if (!db.monitors.some((m) => m.group === WAN_MONITOR_GROUP)) {
+    try {
+      monitors.create({ name: "Internet (WAN)", type: "ping", target: "1.1.1.1", group: WAN_MONITOR_GROUP, severity: "warning", intervalSec: 60 });
+      console.log("[monitors] Added the Internet (WAN) latency monitor (ping 1.1.1.1)");
+    } catch (err) {
+      console.warn("[monitors] Could not add the WAN monitor:", err.message);
+    }
+  }
+  app.get("/api/dashboard/summary", handle(() => buildDashboardSummary(db)));
 
   app.get("/api/monitors", handle(() => ({ monitors: monitors.list(), types: MONITOR_TYPES })));
   app.get("/api/monitors/summary", handle(() => monitors.summary()));

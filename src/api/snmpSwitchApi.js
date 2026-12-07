@@ -272,3 +272,9 @@ export async function fetchPortMap() {
   const res = await base44.functions.invoke("snmpPortMap", {});
   return res.data;
 }
+
+/** Make every saved Cisco switch / WLC an Equipment row and a Core Network entry now. */
+export async function syncNetworkDevices() {
+  if (isDemoModeActive()) return null;
+  return postSnmpFunction("syncNetworkDevices", {}).catch(() => null);
+}

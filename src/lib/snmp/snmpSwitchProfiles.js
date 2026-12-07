@@ -111,6 +111,7 @@ export function normalizeLastPoll(raw) {
     source: raw.source || null,
     ports,
     trafficHistory: Array.isArray(raw.trafficHistory) ? raw.trafficHistory : [],
+    trafficHourly: Array.isArray(raw.trafficHourly) ? raw.trafficHourly : [],
     peplinkMeta: raw.peplinkMeta || null,
   };
 }
@@ -430,6 +431,23 @@ export function appendTrafficHistory(lastPoll, inMbps, outMbps, maxSamples = 24)
   return hist;
 }
 
+/** Hourly in/out averages for the last 24 hours (the dashboard's 24 h traffic chart). */
+export function appendTrafficHourly(lastPoll, inMbps, outMbps, now = Date.now()) {
+  const start = new Date(now);
+  start.setMinutes(0, 0, 0);
+  const hourStart = start.getTime();
+  const rows = (lastPoll?.trafficHourly || []).filter((r) => r.hourStart > now - 24 * 3600 * 1000).map((r) => ({ ...r }));
+  let row = rows.find((r) => r.hourStart === hourStart);
+  if (!row) {
+    row = { hourStart, n: 0, inSum: 0, outSum: 0 };
+    rows.push(row);
+  }
+  row.n += 1;
+  row.inSum = Math.round((row.inSum + (Number(inMbps) || 0)) * 10) / 10;
+  row.outSum = Math.round((row.outSum + (Number(outMbps) || 0)) * 10) / 10;
+  return rows.sort((a, b) => a.hourStart - b.hourStart).slice(-24);
+}
+
 export function mergePollIntoProfile(profile, pollResult, options = {}) {
   const equipment = options.equipment;
   const chassis = resolveDeviceChassis(equipment, profile);
@@ -449,6 +467,7 @@ export function mergePollIntoProfile(profile, pollResult, options = {}) {
     source: pollResult.source,
     ports,
     trafficHistory: appendTrafficHistory(profile.lastPoll, totalIn, totalOut, maxSamples),
+    trafficHourly: appendTrafficHourly(profile.lastPoll, totalIn, totalOut),
     peplinkMeta: pollResult.peplinkMeta || profile.lastPoll?.peplinkMeta || null,
   };
   return {

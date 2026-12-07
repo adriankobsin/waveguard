@@ -101,3 +101,6 @@ export function timeAgo(iso) {
   if (s < 86400) return `${Math.round(s / 3600)}h ago`;
   return `${Math.round(s / 86400)}d ago`;
 }
+
+// ---- dashboard
+export const dashboardSummary = () => get("/api/dashboard/summary");
