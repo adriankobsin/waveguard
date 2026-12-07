@@ -104,3 +104,4 @@ export function timeAgo(iso) {
 
 // ---- dashboard
 export const dashboardSummary = () => get("/api/dashboard/summary");
+export const dashboardLive = (minutes = 60) => get(`/api/dashboard/live?minutes=${minutes}`);

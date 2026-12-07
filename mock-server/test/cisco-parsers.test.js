@@ -93,3 +93,13 @@ describe("Cisco show version", () => {
     expect(sys.model).toBe("C9300L-48P-4G");
   });
 });
+
+describe("Cisco platform detection", () => {
+  it("treats 'Cisco IOS XE Software' as IOS-XE", async () => {
+    const { CiscoSshClient } = await import("../../scanner/integrations/cisco/ciscoSshClient.js");
+    const c = Object.create(CiscoSshClient.prototype);
+    c.platformPref = "auto";
+    expect(c._resolvePlatform("Cisco IOS XE Software, Version 17.15.05\nCisco IOS Software [IOSXE]")).toBe("ios-xe");
+    expect(c._resolvePlatform("Active-image: flash://system/images/image_tesla.bin\nPID: C1300-48FP-4G")).toBe("smb");
+  });
+});

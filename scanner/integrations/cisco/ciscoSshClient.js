@@ -245,7 +245,9 @@ export class CiscoSshClient extends EventEmitter {
       return this._platform;
     }
     const v = String(versionText);
-    if (/IOS-XE|C9200|C9300|C9500|Catalyst 9/i.test(v)) {
+    // IOS-XE prints "Cisco IOS XE Software" (space, not hyphen); the model
+    // lines can sit past the first page of output, so match either.
+    if (/IOS[\s-]?XE|\bC9[2-6]\d\d|Catalyst 9/i.test(v)) {
       this._platform = "ios-xe";
     } else {
       this._platform = "smb";
@@ -520,15 +522,16 @@ export class CiscoSshClient extends EventEmitter {
       this.getErrorCounters().catch(() => []),
       this.getOctetCounters().catch(() => null),
     ]);
-    // Traffic: compare byte counters with a reading at least 20 s older, so two
-    // polls a few seconds apart (dashboard + Core Network) don't read as 0 Mbps.
+    // Traffic: the switch refreshes its byte counters every few seconds, so a
+    // short gap often shows no change. Compare with a reading 30-90 s old.
     let rates = this._lastRates || new Map();
     if (counters?.rows?.length) {
-      if (!this._lastCounters || counters.at - this._lastCounters.at >= 20_000) {
-        if (this._lastCounters) rates = trafficRates(this._lastCounters, counters);
-        this._lastCounters = counters;
-        this._lastRates = rates;
-      }
+      const history = (this._counterHistory || []).filter((c) => counters.at - c.at <= 90_000);
+      const base = [...history].reverse().find((c) => counters.at - c.at >= 30_000) || history[0];
+      if (base) rates = trafficRates(base, counters);
+      history.push(counters);
+      this._counterHistory = history;
+      this._lastRates = rates;
     }
     for (const p of interfaces) {
       const r = rates.get(shortPortName(p.name));

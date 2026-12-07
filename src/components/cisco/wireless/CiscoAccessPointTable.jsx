@@ -1,11 +1,68 @@
 import { useMemo, useState } from "react";
-import { CheckCircle2, AlertCircle, HelpCircle, Search } from "lucide-react";
+import { CheckCircle2, AlertCircle, HelpCircle, Search, Loader2, Activity } from "lucide-react";
+import { runTool } from "@/api/standaloneApi";
 
 const STATUS_STYLES = {
   online: "text-emerald-400 bg-emerald-500/10 border-emerald-500/30",
   offline: "text-red-400 bg-red-500/10 border-red-500/30",
   unknown: "text-muted-foreground bg-muted border-border",
 };
+
+const WLC_LABEL = {
+  joined: "Joined",
+  down: "Down on WLC",
+  "not-joined": "Not joined",
+  "not-seen": "Inventory only",
+  unknown: "Unknown",
+};
+
+function PingCell({ ap }) {
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState(null);
+  async function ping(e) {
+    e.stopPropagation();
+    if (!ap.ip) return;
+    setBusy(true);
+    try {
+      setResult(await runTool("ping", { host: ap.ip, count: 3 }));
+    } catch (err) {
+      setResult({ error: err.message });
+    } finally {
+      setBusy(false);
+    }
+  }
+  const p = ap.ping || {};
+  return (
+    <div className="flex items-center gap-2">
+      <span className={`text-xs ${p.state === "up" ? "text-emerald-400" : p.state === "down" ? "text-red-400" : "text-muted-foreground"}`}>
+        {result
+          ? result.error
+            ? result.error
+            : result.alive
+              ? `Replied${result.avg != null ? ` ${result.avg} ms` : ""}`
+              : "No reply"
+          : p.state === "up"
+            ? `Answers${p.ms != null ? ` ${p.ms} ms` : ""}`
+            : p.state === "down"
+              ? "No reply"
+              : p.state === "pending"
+                ? "Checking"
+                : "Not checked"}
+      </span>
+      {ap.ip && (
+        <button
+          type="button"
+          onClick={ping}
+          disabled={busy}
+          title={`Ping ${ap.ip} now`}
+          className="px-2 py-0.5 rounded-md border border-border text-[10px] text-muted-foreground hover:text-foreground disabled:opacity-50 inline-flex items-center gap-1"
+        >
+          {busy ? <Loader2 size={10} className="animate-spin" /> : <Activity size={10} />} Ping
+        </button>
+      )}
+    </div>
+  );
+}
 
 export default function CiscoAccessPointTable({ accessPoints = [], onSelectAp }) {
   const [filter, setFilter] = useState("");
@@ -23,6 +80,7 @@ export default function CiscoAccessPointTable({ accessPoints = [], onSelectAp })
           a.name?.toLowerCase().includes(q) ||
           a.wtpMac?.toLowerCase().includes(q) ||
           a.ip?.includes(q) ||
+          a.location?.toLowerCase().includes(q) ||
           a.model?.toLowerCase().includes(q)
       );
     }
@@ -60,6 +118,7 @@ export default function CiscoAccessPointTable({ accessPoints = [], onSelectAp })
               <th className="px-4 py-2.5 font-bold">AP</th>
               <th className="px-4 py-2.5 font-bold hidden md:table-cell">Status</th>
               <th className="px-4 py-2.5 font-bold hidden lg:table-cell">IP</th>
+              <th className="px-4 py-2.5 font-bold">Ping</th>
               <th className="px-4 py-2.5 font-bold hidden lg:table-cell">Model</th>
               <th className="px-4 py-2.5 font-bold hidden xl:table-cell">Clients</th>
             </tr>
@@ -67,7 +126,7 @@ export default function CiscoAccessPointTable({ accessPoints = [], onSelectAp })
           <tbody>
             {filtered.length === 0 ? (
               <tr>
-                <td colSpan={5} className="px-4 py-8 text-center text-muted-foreground text-xs">
+                <td colSpan={6} className="px-4 py-8 text-center text-muted-foreground text-xs">
                   No access points match the filter.
                 </td>
               </tr>
@@ -80,14 +139,14 @@ export default function CiscoAccessPointTable({ accessPoints = [], onSelectAp })
                 const statusClass = STATUS_STYLES[ap.status] || STATUS_STYLES.unknown;
                 return (
                   <tr
-                    key={ap.id || ap.wtpMac}
+                    key={ap.key || ap.id || ap.wtpMac}
                     onClick={() => onSelectAp?.(ap)}
                     className="border-b border-border/60 hover:bg-muted/40 cursor-pointer"
                   >
                     <td className="px-4 py-3">
                       <p className="font-semibold text-foreground">{ap.name}</p>
                       <p className="text-[10px] font-mono text-muted-foreground mt-0.5">
-                        {ap.wtpMac}
+                        {ap.location || ap.wtpMac || ap.ethMac}
                       </p>
                       {ap.joinError && (
                         <p className="text-[10px] text-amber-400 mt-1 flex items-center gap-1">
@@ -105,11 +164,14 @@ export default function CiscoAccessPointTable({ accessPoints = [], onSelectAp })
                         ) : ap.status === "offline" ? (
                           <AlertCircle size={10} />
                         ) : null}
-                        {ap.status}
+                        {WLC_LABEL[ap.wlcState] || ap.status}
                       </span>
                     </td>
                     <td className="px-4 py-3 font-mono text-xs hidden lg:table-cell">
                       {ap.ip || "—"}
+                    </td>
+                    <td className="px-4 py-3">
+                      <PingCell ap={ap} />
                     </td>
                     <td className="px-4 py-3 text-xs hidden lg:table-cell">{ap.model || "—"}</td>
                     <td className="px-4 py-3 text-xs hidden xl:table-cell">

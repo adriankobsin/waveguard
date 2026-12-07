@@ -55,3 +55,28 @@ describe("dashboard summary", () => {
     expect(s.wan).toBeNull();
   });
 });
+
+import { buildLiveSeries } from "../lib/standalone.js";
+
+describe("dashboard live series", () => {
+  it("adds up switch traffic per 30 s and lists WAN pings for the last hour", () => {
+    const now = Date.parse("2026-12-07T06:00:00Z");
+    const at = (s) => new Date(now - s * 1000).toISOString();
+    const profiles = [
+      { lastPoll: { ports: [{ inMbps: 5, outMbps: 1 }], trafficHistory: [{ at: at(4000), inMbps: 99, outMbps: 99 }, { at: at(60), inMbps: 10, outMbps: 2 }, { at: at(15), inMbps: 5, outMbps: 1 }] } },
+      { lastPoll: { ports: [{ inMbps: 3, outMbps: 3 }], trafficHistory: [{ at: at(15), inMbps: 3, outMbps: 3 }] } },
+    ];
+    const db = { monitors: [{ id: "w", group: "WAN", target: "1.1.1.1" }] };
+    const history = () => [{ ts: now - 4000_000, up: 1, ms: 5 }, { ts: now - 30_000, up: 1, ms: 12.34 }, { ts: now - 15_000, up: 0, ms: null }];
+    const live = buildLiveSeries(db, () => ({ profiles }), { now, history });
+    expect(live.traffic).toEqual([
+      { t: expect.any(Number), inMbps: 10, outMbps: 2 },
+      { t: expect.any(Number), inMbps: 8, outMbps: 4 },
+    ]);
+    expect(live.trafficNow).toEqual({ inMbps: 8, outMbps: 4, switches: 2 });
+    expect(live.wan).toEqual([
+      { t: now - 30_000, latency: 12.3, up: true },
+      { t: now - 15_000, latency: null, up: false },
+    ]);
+  });
+});

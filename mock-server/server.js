@@ -636,6 +636,16 @@ app.post("/api/apps/:appId/functions/geoLocation", async (req, res) => {
   try {
     const ip = typeof req.body?.ip === "string" ? req.body.ip.trim() : "";
     const result = await lookupIpGeolocation(ip || undefined);
+    // Free lookup services rate-limit; keep the last good answer so the card
+    // never goes blank because one lookup failed.
+    const cacheRow = db.systemSettings.find((s) => s.key === "last-geo-location");
+    if (result?.success) {
+      if (cacheRow) cacheRow.value = result;
+      else db.systemSettings.push({ id: `setting-geo-${Date.now()}`, key: "last-geo-location", value: result });
+      queueSave(db);
+      return res.json(result);
+    }
+    if (cacheRow?.value?.success) return res.json({ ...cacheRow.value, stale: true, lastError: result?.error });
     res.json(result);
   } catch (err) {
     console.error("[geoLocation]", err);
@@ -3870,19 +3880,22 @@ setInterval(() => {
   });
 }, CISCO_BACKGROUND_POLL_INTERVAL_MS);
 
-const DEFAULT_POLL_INTERVAL_MS = 30_000;
+// Check every 10 s which switches are due; each switch is polled every 15 s by default.
+const DEFAULT_POLL_INTERVAL_MS = 10_000;
+let bgPollRunning = false;
 
 async function pollAllSwitchProfiles() {
+  if (bgPollRunning) return;
+  bgPollRunning = true;
   try {
     const state = getSnmpSwitchesState();
     const enabled = state.profiles.filter((p) => p.enabled !== false);
     for (const profile of enabled) {
       try {
-        const interval = (profile.pollIntervalSec || 30) * 1000;
+        const interval = (profile.pollIntervalSec || 15) * 1000;
         const now = Date.now();
         const last = profile.lastPollAt ? new Date(profile.lastPollAt).getTime() : 0;
         if (now - last < interval) continue;
-        console.log(`[bgPoll] polling ${profile.equipmentId}...`);
         const { profile: updated } = await pollProfileAndSave(profile);
         const idx = state.profiles.findIndex((p) => p.id === updated.id);
         if (idx >= 0) state.profiles[idx] = updated;
@@ -3893,6 +3906,8 @@ async function pollAllSwitchProfiles() {
     saveSnmpSwitchesState(state);
   } catch (err) {
     console.error("[bgPoll] main loop failed:", err?.message || err);
+  } finally {
+    bgPollRunning = false;
   }
 }
 

@@ -1,7 +1,6 @@
-import { useState, useCallback, useEffect } from "react";
+import { useState, useCallback, useEffect, useRef } from "react";
 import { motion } from "framer-motion";
 import GridLayout from "react-grid-layout/legacy";
-import { useContainerWidth } from "react-grid-layout";
 import { Plus, Move, Trash2, Save, Loader2 } from "lucide-react";
 import { WIDGET_TYPES, WIDGET_COMPONENTS } from "./widgets/DashboardWidgets";
 import { DEFAULT_DASHBOARD_LAYOUT, ensureLocationWidget } from "@/lib/dashboardLayout";
@@ -49,6 +48,26 @@ function mergeLayoutChange(prev, rglLayout) {
   });
 }
 
+/**
+ * Width of the grid's container, kept current with a ResizeObserver. The grid
+ * library's own hook could keep a stale width after the window or sidebar
+ * changed size, which pushed the right-hand cards off screen.
+ */
+function useMeasuredWidth() {
+  const [width, setWidth] = useState(0);
+  const observer = useRef(null);
+  const containerRef = useCallback((node) => {
+    observer.current?.disconnect();
+    if (!node) return;
+    const measure = () => setWidth(Math.floor(node.getBoundingClientRect().width));
+    measure();
+    observer.current = new ResizeObserver(measure);
+    observer.current.observe(node);
+  }, []);
+  useEffect(() => () => observer.current?.disconnect(), []);
+  return { width, containerRef, mounted: width > 0 };
+}
+
 export default function CustomizableDashboard() {
   const { value: savedLayout, save, loading, saving } = useSettings(
     "dashboard-layout",
@@ -57,7 +76,7 @@ export default function CustomizableDashboard() {
   const [layout, setLayout] = useState(DEFAULT_DASHBOARD_LAYOUT);
   const [editMode, setEditMode] = useState(false);
   const [showAddModal, setShowAddModal] = useState(false);
-  const { width, containerRef, mounted } = useContainerWidth();
+  const { width, containerRef, mounted } = useMeasuredWidth();
 
   useEffect(() => {
     if (!loading) {

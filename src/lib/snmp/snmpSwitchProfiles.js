@@ -459,7 +459,8 @@ export function mergePollIntoProfile(profile, pollResult, options = {}) {
   const ports = chassis ? deployPortsOnDevice(rawPorts, chassis) : rawPorts;
   const totalIn = ports.filter((p) => !p.slotEmpty).reduce((s, p) => s + (p.inMbps || 0), 0);
   const totalOut = ports.filter((p) => !p.slotEmpty).reduce((s, p) => s + (p.outMbps || 0), 0);
-  const maxSamples = options.trafficHistorySamples ?? 24;
+  // Keep at least an hour of 30-second samples for the dashboard's live chart.
+  const maxSamples = Math.max(Number(options.trafficHistorySamples) || 24, 150);
   const lastPoll = {
     sysUptime: pollResult.sysUptime ?? profile.lastPoll?.sysUptime,
     sysName: pollResult.sysName || pollResult.name,

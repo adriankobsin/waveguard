@@ -7,7 +7,7 @@ import {
   MapPin, RefreshCw, Cloud, CloudRain, CloudSnow, CloudLightning, CloudFog, Sun,
 } from "lucide-react";
 import {
-  AreaChart, Area, BarChart, Bar, XAxis, YAxis, CartesianGrid,
+  AreaChart, Area, BarChart, Bar, LineChart, Line, XAxis, YAxis, CartesianGrid,
   Tooltip, ResponsiveContainer, ReferenceLine
 } from "recharts";
 import StatusPulse from "../../StatusPulse";
@@ -16,6 +16,8 @@ import SystemLocationMap from "../SystemLocationMap";
 import { formatLocationLine, useSystemLocation } from "@/hooks/useSystemLocation";
 import { useLiveWeather } from "@/hooks/useLiveWeather";
 import { useDashboardSummary } from "@/hooks/useDashboardSummary";
+import { useDashboardLive, clockLabel } from "@/hooks/useDashboardLive";
+import { useState } from "react";
 
 const CATEGORY_WIDGETS = [
   { key: "network", label: "Network", icon: Wifi, color: "#06b6d4" },
@@ -405,15 +407,36 @@ export function WanStatusWidget() {
   );
 }
 
+function RangeToggle({ value, onChange }) {
+  return (
+    <div className="inline-flex rounded-md border border-border bg-secondary/40 p-0.5 widget-no-drag">
+      {[["live", "Live 1 h"], ["day", "24 h"]].map(([v, label]) => (
+        <button
+          key={v}
+          type="button"
+          onClick={() => onChange(v)}
+          className={`px-2 py-0.5 text-[10px] rounded ${value === v ? "bg-card text-foreground shadow" : "text-muted-foreground"}`}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export function TrafficChartWidget() {
+  const [range, setRange] = useState("live");
+  const liveData = useDashboardLive(range === "live");
   const { snapshot, sources } = useSystemData();
   const equipmentById = new Map((sources?.equipment || []).map((e) => [e.id, e]));
   const switchProblems = (sources?.snmpSwitches?.profiles || [])
     .filter((p) => p.enabled !== false && p.lastPollError)
     .map((p) => `${equipmentById.get(p.equipmentId)?.name || "Switch"}: ${p.lastPollError}`);
-  const traffic = snapshot?.traffic?.length ? snapshot.traffic : emptyTrafficSeries();
-  const live = snapshot?.trafficLive;
-  const hasTraffic = snapshot?.trafficSource === "snmp";
+  const dayTraffic = snapshot?.traffic?.length ? snapshot.traffic : emptyTrafficSeries();
+  const liveTraffic = (liveData?.traffic || []).map((p) => ({ ...p, time: clockLabel(p.t) }));
+  const traffic = range === "live" ? liveTraffic : dayTraffic;
+  const live = range === "live" && liveData?.trafficNow ? liveData.trafficNow : snapshot?.trafficLive;
+  const hasTraffic = range === "live" ? liveTraffic.some((p) => p.inMbps || p.outMbps) : snapshot?.trafficSource === "snmp";
 
   return (
     <Card>
@@ -421,9 +444,10 @@ export function TrafficChartWidget() {
         <div className="flex items-center justify-between mb-4 gap-2">
           <h3 className="text-xs font-semibold text-foreground uppercase tracking-widest flex items-center gap-2">
             <BarChart3 size={12} className="text-primary" />
-            Network Traffic (24h)
+            Network Traffic
           </h3>
-          <div className="flex gap-3 text-[10px] text-muted-foreground">
+          <div className="flex items-center gap-3 text-[10px] text-muted-foreground">
+            <RangeToggle value={range} onChange={setRange} />
             {hasTraffic ? (
               <span className="font-medium text-foreground tabular-nums">
                 {Number(live?.inMbps || 0).toFixed(1)} ↓ · {Number(live?.outMbps || 0).toFixed(1)} ↑ Mbps
@@ -454,10 +478,10 @@ export function TrafficChartWidget() {
                 </linearGradient>
               </defs>
               <CartesianGrid strokeDasharray="3 3" stroke="hsl(217 33% 17% / 0.8)" />
-              <XAxis dataKey="time" tick={{ fontSize: 8, fill: "hsl(215 20% 45%)" }} interval={7} />
+              <XAxis dataKey="time" tick={{ fontSize: 8, fill: "hsl(215 20% 45%)" }} interval="preserveStartEnd" minTickGap={30} />
               <YAxis tick={{ fontSize: 8, fill: "hsl(215 20% 45%)" }} unit="M" />
               <Tooltip content={<ChartTooltip />} />
-              <Area type="monotone" dataKey="inMbps" stroke="#06b6d4" fill="url(#gCyan)" strokeWidth={1.5} name="In" unit=" Mbps" dot={false} />
+              <Area isAnimationActive={false} type="monotone" dataKey="inMbps" stroke="#06b6d4" fill="url(#gCyan)" strokeWidth={1.5} name="In" unit=" Mbps" dot={false} />
               <Area type="monotone" dataKey="outMbps" stroke="#22d3ee" fill="url(#gTeal)" strokeWidth={1.5} name="Out" unit=" Mbps" dot={false} />
             </AreaChart>
           </ResponsiveContainer>
@@ -468,49 +492,66 @@ export function TrafficChartWidget() {
 }
 
 export function WanLatencyWidget() {
+  const [range, setRange] = useState("live");
   const summary = useDashboardSummary();
+  const liveData = useDashboardLive(range === "live");
   const wan = summary?.wan;
-  const wanLatency = wan?.series?.length ? wan.series : emptyWanLatencySeries();
-  const measured = wanLatency.filter((p) => p.latency != null);
+  const daySeries = wan?.series?.length ? wan.series : emptyWanLatencySeries();
+  const liveSeries = (liveData?.wan || []).map((p) => ({ ...p, hour: clockLabel(p.t) }));
+  const measured = (range === "live" ? liveSeries : daySeries).filter((p) => p.latency != null);
   const avg = measured.length ? Math.round(measured.reduce((a, p) => a + p.latency, 0) / measured.length) : null;
+  const lost = range === "live" ? liveSeries.filter((p) => !p.up).length : 0;
+  const latest = range === "live" ? liveSeries[liveSeries.length - 1] : null;
 
   return (
     <Card>
       <div className="p-5 h-full flex flex-col">
         <h3 className="text-xs font-semibold text-foreground uppercase tracking-widest flex items-center gap-2 mb-4">
           <Radio size={12} className="text-yellow-400" />
-          WAN Latency (24h)
-          {wan && (
-            <span className="ml-auto normal-case tracking-normal font-normal text-[10px] text-muted-foreground">
-              {wan.status === "down"
-                ? `Internet not reachable (ping ${wan.target})`
-                : wan.lastMs != null
-                  ? `Now ${Math.round(wan.lastMs)} ms${avg != null ? ` · 24 h average ${avg} ms` : ""}`
-                  : "Measuring…"}
-            </span>
-          )}
+          WAN Latency
+          <span className="ml-auto flex items-center gap-2 normal-case tracking-normal font-normal text-[10px] text-muted-foreground">
+            {wan && (
+              <span>
+                {wan.status === "down"
+                  ? `Internet not reachable (ping ${wan.target})`
+                  : `Now ${Math.round(latest?.latency ?? wan.lastMs ?? 0)} ms${avg != null ? ` · ${range === "live" ? "hour" : "24 h"} avg ${avg} ms` : ""}${lost ? ` · ${lost} lost` : ""}`}
+              </span>
+            )}
+            <RangeToggle value={range} onChange={setRange} />
+          </span>
         </h3>
         <div className="flex-1 min-h-0 relative">
           {!measured.length && (
             <p className="absolute inset-x-4 top-1/2 -translate-y-1/2 z-10 text-center text-[11px] text-muted-foreground">
-              {wan ? `Measuring the time to reach the internet (ping ${wan.target} every minute). The first bar appears within the hour.` : "Loading…"}
+              {wan ? `Measuring the time to reach the internet (ping ${wan.target} every 15 seconds).` : "Loading…"}
             </p>
           )}
           <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={wanLatency} margin={{ top: 4, right: 4, bottom: 0, left: -24 }} barSize={5}>
-              <CartesianGrid strokeDasharray="3 3" stroke="hsl(217 33% 17% / 0.8)" vertical={false} />
-              <XAxis dataKey="hour" tick={{ fontSize: 8, fill: "hsl(215 20% 45%)" }} interval={5} />
-              <YAxis tick={{ fontSize: 8, fill: "hsl(215 20% 45%)" }} unit="ms" />
-              <Tooltip content={<ChartTooltip />} />
-              <ReferenceLine y={100} stroke="#fbbf24" strokeDasharray="4 2" strokeWidth={1} opacity={0.5} />
-              <Bar dataKey="latency" radius={[2, 2, 0, 0]} name="Latency" unit="ms"
-                shape={props => {
-                  const { x, y, width, height, value } = props;
-                  return <rect x={x} y={y} width={width} height={height} rx={2} ry={2}
-                    fill={value > 100 ? "#f87171" : "#06b6d4"} opacity={0.8} />;
-                }}
-              />
-            </BarChart>
+            {range === "live" ? (
+              <LineChart data={liveSeries} margin={{ top: 4, right: 4, bottom: 0, left: -24 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="hsl(217 33% 17% / 0.8)" vertical={false} />
+                <XAxis dataKey="hour" tick={{ fontSize: 8, fill: "hsl(215 20% 45%)" }} interval="preserveStartEnd" minTickGap={30} />
+                <YAxis tick={{ fontSize: 8, fill: "hsl(215 20% 45%)" }} unit="ms" />
+                <Tooltip content={<ChartTooltip />} />
+                <ReferenceLine y={100} stroke="#fbbf24" strokeDasharray="4 2" strokeWidth={1} opacity={0.5} />
+                <Line isAnimationActive={false} type="monotone" dataKey="latency" stroke="#06b6d4" strokeWidth={1.5} dot={false} connectNulls={false} name="Latency" unit=" ms" />
+              </LineChart>
+            ) : (
+              <BarChart data={daySeries} margin={{ top: 4, right: 4, bottom: 0, left: -24 }} barSize={5}>
+                <CartesianGrid strokeDasharray="3 3" stroke="hsl(217 33% 17% / 0.8)" vertical={false} />
+                <XAxis dataKey="hour" tick={{ fontSize: 8, fill: "hsl(215 20% 45%)" }} interval={5} />
+                <YAxis tick={{ fontSize: 8, fill: "hsl(215 20% 45%)" }} unit="ms" />
+                <Tooltip content={<ChartTooltip />} />
+                <ReferenceLine y={100} stroke="#fbbf24" strokeDasharray="4 2" strokeWidth={1} opacity={0.5} />
+                <Bar dataKey="latency" radius={[2, 2, 0, 0]} name="Latency" unit="ms"
+                  shape={props => {
+                    const { x, y, width, height, value } = props;
+                    return <rect x={x} y={y} width={width} height={height} rx={2} ry={2}
+                      fill={value > 100 ? "#f87171" : "#06b6d4"} opacity={0.8} />;
+                  }}
+                />
+              </BarChart>
+            )}
           </ResponsiveContainer>
         </div>
       </div>

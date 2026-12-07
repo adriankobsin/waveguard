@@ -105,6 +105,63 @@ export function buildDashboardSummary(db, now = Date.now()) {
   };
 }
 
+/**
+ * The last hour, sample by sample: total switch traffic (every poll, ~30 s)
+ * and internet latency (every WAN check, 15 s). Feeds the dashboard's live charts.
+ */
+export function buildLiveSeries(db, getSettingValue, { minutes = 60, now = Date.now(), history = getHistory } = {}) {
+  const since = now - Math.min(Math.max(minutes, 5), 180) * 60 * 1000;
+  const BUCKET_MS = 30 * 1000;
+
+  let profiles = getSettingValue?.("snmp-switches")?.profiles || [];
+  if (typeof profiles === "string") profiles = [];
+  const buckets = new Map();
+  const live = { inMbps: 0, outMbps: 0, switches: 0 };
+  for (const p of profiles) {
+    if (p?.enabled === false) continue;
+    const seen = new Map();
+    for (const sample of p?.lastPoll?.trafficHistory || []) {
+      const t = Date.parse(sample.at);
+      if (!Number.isFinite(t) || t < since) continue;
+      seen.set(Math.floor(t / BUCKET_MS), sample);
+    }
+    for (const [key, sample] of seen) {
+      const row = buckets.get(key) || { t: key * BUCKET_MS, inMbps: 0, outMbps: 0 };
+      row.inMbps += Number(sample.inMbps) || 0;
+      row.outMbps += Number(sample.outMbps) || 0;
+      buckets.set(key, row);
+    }
+    const ports = p?.lastPoll?.ports || [];
+    if (ports.length) {
+      live.switches += 1;
+      live.inMbps += ports.reduce((a, x) => a + (Number(x.inMbps) || 0), 0);
+      live.outMbps += ports.reduce((a, x) => a + (Number(x.outMbps) || 0), 0);
+    }
+  }
+  const traffic = [...buckets.values()]
+    .sort((a, b) => a.t - b.t)
+    .map((r) => ({ t: r.t, inMbps: Math.round(r.inMbps * 10) / 10, outMbps: Math.round(r.outMbps * 10) / 10 }));
+
+  const wanMonitor = (db.monitors || []).find((m) => m.group === WAN_MONITOR_GROUP);
+  let wan = [];
+  if (wanMonitor) {
+    try {
+      wan = history(wanMonitor.id, Math.ceil((now - since) / 3600000))
+        .filter((h) => h.ts >= since)
+        .map((h) => ({ t: h.ts, latency: h.up && h.ms != null ? Math.round(h.ms * 10) / 10 : null, up: Boolean(h.up) }));
+    } catch {
+      wan = [];
+    }
+  }
+  return {
+    traffic,
+    trafficNow: { inMbps: Math.round(live.inMbps * 10) / 10, outMbps: Math.round(live.outMbps * 10) / 10, switches: live.switches },
+    wan,
+    wanTarget: wanMonitor?.target || null,
+    generatedAt: new Date(now).toISOString(),
+  };
+}
+
 export function registerStandaloneFeatures(app, { db, auth, queueSave, broadcast, getCiscoSwitchClient, getSettingValue, getCiscoTargets }) {
   const save = () => queueSave(db);
   const vesselName = () => getSettingValue?.("general")?.name || "";
@@ -145,15 +202,24 @@ export function registerStandaloneFeatures(app, { db, auth, queueSave, broadcast
   monitors.start();
 
   // WAN latency needs something outside the vessel to ping. Add it once.
+  // The dashboard's live WAN chart wants a reading every 15 s, not every minute.
+  for (const m of db.monitors.filter((x) => x.group === WAN_MONITOR_GROUP && x.intervalSec > 15)) {
+    try {
+      monitors.update(m.id, { intervalSec: 15 });
+    } catch (err) {
+      console.warn("[monitors] Could not speed up the WAN monitor:", err.message);
+    }
+  }
   if (!db.monitors.some((m) => m.group === WAN_MONITOR_GROUP)) {
     try {
-      monitors.create({ name: "Internet (WAN)", type: "ping", target: "1.1.1.1", group: WAN_MONITOR_GROUP, severity: "warning", intervalSec: 60 });
+      monitors.create({ name: "Internet (WAN)", type: "ping", target: "1.1.1.1", group: WAN_MONITOR_GROUP, severity: "warning", intervalSec: 15 });
       console.log("[monitors] Added the Internet (WAN) latency monitor (ping 1.1.1.1)");
     } catch (err) {
       console.warn("[monitors] Could not add the WAN monitor:", err.message);
     }
   }
   app.get("/api/dashboard/summary", handle(() => buildDashboardSummary(db)));
+  app.get("/api/dashboard/live", handle((req) => buildLiveSeries(db, getSettingValue, { minutes: Number(req.query.minutes) || 60 })));
 
   app.get("/api/monitors", handle(() => ({ monitors: monitors.list(), types: MONITOR_TYPES })));
   app.get("/api/monitors/summary", handle(() => monitors.summary()));
