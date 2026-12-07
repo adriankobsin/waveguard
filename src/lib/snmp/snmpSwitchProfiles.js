@@ -455,8 +455,11 @@ export function mergePollIntoProfile(profile, pollResult, options = {}) {
     portCountFromModel(equipment?.model, profile.portCount) ||
     chassis?.portCount ||
     profile.portCount;
-  const rawPorts = mapPollToUiPorts(pollResult.ports, effectiveCount);
-  const ports = chassis ? deployPortsOnDevice(rawPorts, chassis) : rawPorts;
+  // Cisco SSH polls return the real interface list. Keep all of it: a stack
+  // has more ports than one chassis, and trimming to one chassis loses members.
+  const realInterfaces = pollResult.source === "cisco-ssh" && (pollResult.ports || []).length > 0;
+  const rawPorts = mapPollToUiPorts(pollResult.ports, realInterfaces ? null : effectiveCount);
+  const ports = chassis && !realInterfaces ? deployPortsOnDevice(rawPorts, chassis) : rawPorts;
   const totalIn = ports.filter((p) => !p.slotEmpty).reduce((s, p) => s + (p.inMbps || 0), 0);
   const totalOut = ports.filter((p) => !p.slotEmpty).reduce((s, p) => s + (p.outMbps || 0), 0);
   // Keep at least an hour of 30-second samples for the dashboard's live chart.

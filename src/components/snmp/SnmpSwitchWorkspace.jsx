@@ -6,6 +6,7 @@ import {
   AlertTriangle,
 } from "lucide-react";
 import SwitchPortGrid from "@/components/SwitchPortGrid";
+import { splitStackMembers } from "@/lib/snmp/stackMembers";
 import SnmpPortTable from "@/components/snmp/SnmpPortTable";
 import SnmpInterfaceDetailSheet from "@/components/snmp/SnmpInterfaceDetailSheet";
 import { Badge } from "@/components/ui/badge";
@@ -142,12 +143,7 @@ export default function SnmpSwitchWorkspace({
               showInactive={showInactivePorts}
             />
           ) : (
-            <SwitchPortGrid
-              ports={sw.ports}
-              chassis={sw.chassis}
-              selectedPort={selectedPort}
-              onSelectPort={onSelectPort}
-            />
+            <StackAwarePorts sw={sw} selectedPort={selectedPort} onSelectPort={onSelectPort} />
           )
         ) : (
           <p className="text-sm text-muted-foreground py-6 text-center">
@@ -169,6 +165,41 @@ export default function SnmpSwitchWorkspace({
         testingPort={testingPort}
         onTestPort={onTestPort}
       />
+    </div>
+  );
+}
+
+/**
+ * A switch reports every port of every stack member in one list. Show each
+ * member as its own switch: its access ports, its uplinks, and its own counts.
+ */
+function StackAwarePorts({ sw, selectedPort, onSelectPort }) {
+  const members = splitStackMembers(sw.ports);
+  if (!members.length) {
+    return <SwitchPortGrid ports={sw.ports} chassis={sw.chassis} selectedPort={selectedPort} onSelectPort={onSelectPort} />;
+  }
+  const stacked = members.length > 1;
+  return (
+    <div className="space-y-5">
+      {stacked && (
+        <p className="text-xs text-muted-foreground">
+          Stack of {members.length} switches. Each member is shown on its own.
+        </p>
+      )}
+      {members.map((m) => (
+        <div key={m.member} className={stacked ? "rounded-xl border border-border p-3 space-y-2" : "space-y-2"}>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+            {stacked && <span className="font-semibold text-foreground">Switch {m.member}</span>}
+            <span className="text-muted-foreground">
+              <span className="text-emerald-400 font-medium">{m.up}</span> of {m.total} ports up
+            </span>
+            <span className="text-muted-foreground">{m.access.length} access · {m.uplinks.length} uplink</span>
+            {m.poeWatts > 0 && <span className="text-amber-400">{m.poeWatts} W PoE</span>}
+            <span className="text-muted-foreground tabular-nums">↓ {m.inMbps} · ↑ {m.outMbps} Mbps</span>
+          </div>
+          <SwitchPortGrid ports={m.ports} chassis={null} selectedPort={selectedPort} onSelectPort={onSelectPort} />
+        </div>
+      ))}
     </div>
   );
 }

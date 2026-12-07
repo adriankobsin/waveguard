@@ -3980,6 +3980,17 @@ function reconcileNetworkDevices() {
       category: "Network",
       notes: "Added from Core Network → Switches",
     });
+    // A row created from the IP alone gets the switch's real name and model once known.
+    const hostname = sw.label || sys.hostname;
+    if (hostname && (eq.name === sw.host || /^Cisco switch /.test(eq.name || "")) && eq.name !== hostname) {
+      eq.name = hostname;
+      changed = true;
+    }
+    if (sys.model && (!eq.model || /^(unknown|cisco switch)$/i.test(eq.model))) {
+      eq.model = sys.model;
+      eq.make = eq.make || "Cisco";
+      changed = true;
+    }
     if (sw.equipmentId !== eq.id && switchesRow) {
       const raw = typeof switchesRow.value === "string" ? JSON.parse(switchesRow.value) : switchesRow.value;
       const stored = raw?.switches?.find((x) => x.id === sw.id);
