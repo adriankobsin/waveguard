@@ -16,7 +16,8 @@
     "typecheck": "tsc -p ./jsconfig.json",
     "preview": "vite preview",
     "test": "vitest run",
-    "start": "npm --prefix mock-server start"
+    "start": "npm --prefix mock-server start",
+    "check:lan": "node scripts/check-lan-access.mjs"
   },
   "dependencies": {
     "@base44/sdk": "^0.8.32",

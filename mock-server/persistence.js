@@ -29,6 +29,7 @@ export function extractPersistentState(db) {
     notificationChannels: db.notificationChannels || [],
     alertEvents: db.alertEvents || [],
     configBackups: db.configBackups || [],
+    backups: db.backups || [],
   };
 }
 
