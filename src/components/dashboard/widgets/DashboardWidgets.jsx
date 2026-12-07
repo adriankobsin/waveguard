@@ -7,7 +7,7 @@ import {
   MapPin, RefreshCw, Cloud, CloudRain, CloudSnow, CloudLightning, CloudFog, Sun,
 } from "lucide-react";
 import {
-  AreaChart, Area, BarChart, Bar, XAxis, YAxis, CartesianGrid,
+  AreaChart, Area, BarChart, Bar, LineChart, Line, XAxis, YAxis, CartesianGrid,
   Tooltip, ResponsiveContainer, ReferenceLine
 } from "recharts";
 import StatusPulse from "../../StatusPulse";
@@ -15,12 +15,18 @@ import { useSystemData } from "@/contexts/SystemDataContext";
 import SystemLocationMap from "../SystemLocationMap";
 import { formatLocationLine, useSystemLocation } from "@/hooks/useSystemLocation";
 import { useLiveWeather } from "@/hooks/useLiveWeather";
+import { useDashboardSummary } from "@/hooks/useDashboardSummary";
+import { useDashboardLive, clockLabel } from "@/hooks/useDashboardLive";
+import { useState } from "react";
 
 const CATEGORY_WIDGETS = [
   { key: "network", label: "Network", icon: Wifi, color: "#06b6d4" },
-  { key: "cctv", label: "Cameras", icon: Camera, color: "#a78bfa" },
   { key: "av", label: "AV Systems", icon: Monitor, color: "#60a5fa" },
+  { key: "cctv", label: "Cameras", icon: Camera, color: "#a78bfa" },
+  { key: "lighting", label: "Lighting", icon: Lightbulb, color: "#fbbf24" },
+  { key: "control", label: "Control", icon: Cpu, color: "#38bdf8" },
   { key: "power", label: "Power", icon: Zap, color: "#34d399" },
+  { key: "other", label: "Other", icon: Server, color: "#94a3b8" },
 ];
 
 function emptyTrafficSeries() {
@@ -38,49 +44,20 @@ function emptyWanLatencySeries() {
   }));
 }
 
-function buildWanLatencySeries(wan) {
-  const latency = wan?.selected?.latencyMs ?? 0;
-  if (!wan?.configured && !latency) return emptyWanLatencySeries();
-  return Array.from({ length: 24 }, (_, i) => ({
-    hour: `${String(i).padStart(2, "0")}:00`,
-    latency,
-  }));
-}
-
-function computeStats(snapshot) {
-  if (!snapshot) return { online: 0, offline: 0, warning: 0, alarms: 0 };
-  const cats = Object.values(snapshot.categories || {});
-  return {
-    online: cats.reduce((sum, cat) => sum + (cat.online || 0), 0),
-    offline: cats.reduce((sum, cat) => sum + (cat.offline || 0), 0),
-    warning: cats.reduce((sum, cat) => sum + (cat.warning || 0), 0),
-    alarms:
-      (snapshot.criticalAlarms?.length || 0) + (snapshot.warningAlarms?.length || 0),
-  };
-}
-
-function buildAlarmList(snapshot) {
-  if (!snapshot) return [];
-  return [
-    ...(snapshot.criticalAlarms || []).map((alarm) => ({ ...alarm, severity: "critical" })),
-    ...(snapshot.warningAlarms || []).map((alarm) => ({ ...alarm, severity: "warning" })),
-  ];
-}
-
 // ─── Widget Types ─────────────────────────────────────────────────────────────
 export const WIDGET_TYPES = {
   stats_grid: {
     id: "stats_grid",
     name: "System Stats",
-    description: "Online, offline, warnings, and alarms overview",
+    description: "What the ping checks see right now, in plain words",
     icon: Activity,
     minSize: { w: 2, h: 1 },
     defaultSize: { w: 4, h: 1 },
   },
   alarms: {
     id: "alarms",
-    name: "Active Alarms",
-    description: "List of current system alarms",
+    name: "Not answering",
+    description: "Devices whose ping check is failing, longest first",
     icon: AlertTriangle,
     minSize: { w: 1, h: 1 },
     defaultSize: { w: 1, h: 2 },
@@ -175,72 +152,141 @@ const ChartTooltip = ({ active, payload, label }) => {
   );
 };
 
-// ─── Stat Card ────────────────────────────────────────────────────────────────
-function StatCard({ label, value, icon: Icon, iconColor, iconBg }) {
+// ─── Statement Card ───────────────────────────────────────────────────────────
+function StatementCard({ value, title, detail, icon: Icon, tone }) {
+  const tones = {
+    good: { color: "#4ade80", bg: "rgba(74,222,128,0.1)" },
+    bad: { color: "#f87171", bg: "rgba(248,113,113,0.1)" },
+    warn: { color: "#fbbf24", bg: "rgba(251,191,36,0.1)" },
+    info: { color: "#22d3ee", bg: "rgba(34,211,238,0.1)" },
+  };
+  const t = tones[tone] || tones.info;
   return (
     <motion.div
       initial={{ opacity: 0, y: 12 }}
       animate={{ opacity: 1, y: 0 }}
-      className="relative overflow-hidden rounded-xl px-4 py-3 flex items-center gap-3 bg-card border border-border"
+      className="relative overflow-hidden rounded-xl px-4 py-3 flex items-start gap-3 bg-card border border-border"
     >
-      <div className="w-9 h-9 rounded-lg flex items-center justify-center flex-shrink-0"
-        style={{ background: iconBg }}>
-        <Icon size={15} style={{ color: iconColor }} />
+      <div className="w-9 h-9 rounded-lg flex items-center justify-center flex-shrink-0" style={{ background: t.bg }}>
+        <Icon size={15} style={{ color: t.color }} />
       </div>
       <div className="min-w-0">
-        <p className="text-2xl font-bold text-foreground leading-none tracking-tight">{value}</p>
-        <p className="text-[10px] text-muted-foreground mt-1 font-medium uppercase tracking-widest truncate">{label}</p>
+        <p className="text-sm text-foreground leading-snug">
+          <span className="text-2xl font-bold tabular-nums mr-1.5" style={{ color: t.color }}>{value}</span>
+          {title}
+        </p>
+        {detail && <p className="text-[11px] text-muted-foreground mt-1 leading-snug">{detail}</p>}
       </div>
     </motion.div>
   );
 }
 
+function plural(n, one, many) {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
 // ─── Widget Components ────────────────────────────────────────────────────────
 export function StatsGridWidget() {
-  const { snapshot } = useSystemData();
-  const stats = computeStats(snapshot);
+  const summary = useDashboardSummary();
+  if (!summary) {
+    return (
+      <div className="h-full flex items-center justify-center text-xs text-muted-foreground gap-2">
+        <Loader2 size={14} className="animate-spin" /> Reading the latest checks…
+      </div>
+    );
+  }
+  const m = summary.monitors;
+  const eq = summary.equipment;
+  const worst = summary.downBySubnet?.[0];
+  const checking = (m.pending || 0) + (m.paused || 0);
 
   return (
-    <div className="grid grid-cols-2 gap-3 h-full">
-      <StatCard label="Online" value={stats.online} icon={CheckCircle2} iconColor="#4ade80" iconBg="rgba(74,222,128,0.1)" />
-      <StatCard label="Offline" value={stats.offline} icon={WifiOff} iconColor="#f87171" iconBg="rgba(248,113,113,0.1)" />
-      <StatCard label="Warnings" value={stats.warning} icon={AlertTriangle} iconColor="#fbbf24" iconBg="rgba(251,191,36,0.1)" />
-      <StatCard label="Open Alarms" value={stats.alarms} icon={Activity} iconColor="#22d3ee" iconBg="rgba(34,211,238,0.1)" />
+    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 h-full">
+      <StatementCard
+        tone="good"
+        icon={CheckCircle2}
+        value={m.up}
+        title={`of ${plural(m.total, "checked device is", "checked devices are")} answering`}
+        detail={`WaveGuard pings each one every 30–60 seconds.${checking ? ` ${checking} not checked yet or paused.` : ""}`}
+      />
+      <StatementCard
+        tone={m.down ? "bad" : "good"}
+        icon={WifiOff}
+        value={m.down}
+        title={m.down === 1 ? "device is not answering" : "devices are not answering"}
+        detail={
+          worst
+            ? `Most are on ${worst.subnet} (${worst.down} of ${worst.total} there). Switched off, unplugged, or that network can't be reached from WaveGuard.`
+            : "Everything WaveGuard checks is answering."
+        }
+      />
+      <StatementCard
+        tone={summary.last24h.wentDown ? "warn" : "good"}
+        icon={AlertTriangle}
+        value={summary.last24h.wentDown}
+        title={`${summary.last24h.wentDown === 1 ? "time a device" : "times a device"} stopped answering in the last 24 hours`}
+        detail={`${plural(summary.last24h.cameBack, "came back", "came back")} on its own in the same period.`}
+      />
+      <StatementCard
+        tone="info"
+        icon={Server}
+        value={eq.total - m.total}
+        title="inventory items are not checked"
+        detail={`${eq.inventoryOnly} have no IP address (patch panel ports, phone lines, passive kit). ${plural(eq.notMonitored, "has", "have")} an IP but no check yet — add them in Monitoring.`}
+      />
     </div>
   );
 }
 
+function sinceLabel(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  const days = Math.floor((Date.now() - d.getTime()) / 86400000);
+  if (days >= 2) return `down for ${days} days (since ${d.toLocaleDateString()})`;
+  return `down since ${d.toLocaleString([], { hour: "2-digit", minute: "2-digit", day: "numeric", month: "short" })}`;
+}
+
 export function AlarmsWidget() {
-  const { snapshot } = useSystemData();
-  const alarms = buildAlarmList(snapshot);
+  const summary = useDashboardSummary();
+  const down = summary?.longestDown || [];
+  const total = summary?.monitors?.down || 0;
 
   return (
     <Card>
       <div className="p-5 h-full flex flex-col">
         <h3 className="text-xs font-semibold text-foreground mb-4 flex items-center gap-2 uppercase tracking-widest">
           <AlertTriangle size={12} className="text-yellow-400" />
-          Active Alarms
-          {alarms.length > 0 && (
-            <span className="ml-auto text-[9px] px-1.5 py-0.5 rounded-full bg-yellow-400/10 text-yellow-400 border border-yellow-400/20">
-              {alarms.length}
+          Not answering right now
+          {total > 0 && (
+            <span className="ml-auto text-[9px] px-1.5 py-0.5 rounded-full bg-red-400/10 text-red-400 border border-red-400/20">
+              {total}
             </span>
           )}
         </h3>
-        {alarms.length === 0 ? (
-          <p className="text-xs text-muted-foreground flex-1">No active alarms.</p>
+        {!summary ? (
+          <p className="text-xs text-muted-foreground flex-1">Loading…</p>
+        ) : down.length === 0 ? (
+          <p className="text-xs text-muted-foreground flex-1">Every checked device is answering.</p>
         ) : (
-          <div className="space-y-3 flex-1">
-            {alarms.map((alarm) => (
-              <div key={alarm.id} className="flex items-start gap-3">
-                <span className={`w-1.5 h-1.5 rounded-full mt-1.5 flex-shrink-0 ${alarm.severity === "critical" ? "bg-red-400" : "bg-yellow-400"}`} />
+          <div className="space-y-3 flex-1 overflow-y-auto">
+            {down.map((d) => (
+              <div key={d.id} className="flex items-start gap-3">
+                <span className="w-1.5 h-1.5 rounded-full mt-1.5 flex-shrink-0 bg-red-400" />
                 <div className="flex-1 min-w-0">
-                  <p className="text-xs font-medium text-foreground leading-snug">{alarm.title}</p>
+                  <p className="text-xs font-medium text-foreground leading-snug truncate">
+                    {d.name}{d.name !== d.target && <span className="text-muted-foreground font-mono"> · {d.target}</span>}
+                  </p>
                   <p className="text-[10px] text-muted-foreground mt-0.5 flex items-center gap-1">
-                    <Clock size={8} />{alarm.time}
+                    <Clock size={8} />{sinceLabel(d.since)}
                   </p>
                 </div>
               </div>
             ))}
+            {total > down.length && (
+              <Link to="/monitoring" className="text-[11px] text-primary hover:underline flex items-center gap-1">
+                See all {total} in Monitoring <ArrowRight size={10} />
+              </Link>
+            )}
           </div>
         )}
       </div>
@@ -257,7 +303,8 @@ export function CategoriesWidget() {
       icon,
       color,
       online: cat.online || 0,
-      count: cat.total || 0,
+      count: (cat.online || 0) + (cat.offline || 0) + (cat.warning || 0),
+      unchecked: cat.unknown || 0,
     };
   });
 
@@ -268,14 +315,16 @@ export function CategoriesWidget() {
           <Server size={12} className="text-primary" />
           System Categories
         </h3>
-        <div className="space-y-4 flex-1">
+        <div className="space-y-2.5 flex-1 overflow-y-auto">
           {categories.map((cat) => (
             <div key={cat.label} className="flex items-center gap-3">
               <cat.icon size={13} style={{ color: cat.color, flexShrink: 0 }} />
               <div className="flex-1">
                 <div className="flex justify-between text-[10px] mb-1.5">
                   <span className="text-foreground">{cat.label}</span>
-                  <span className="text-muted-foreground">{cat.online}/{cat.count}</span>
+                  <span className="text-muted-foreground" title={cat.unchecked ? `${cat.unchecked} more are in the inventory but not checked` : undefined}>
+                    {cat.count ? `${cat.online} of ${cat.count} answering` : "none checked"}
+                  </span>
                 </div>
                 <div className="h-1 rounded-full bg-secondary overflow-hidden">
                   <motion.div
@@ -358,31 +407,64 @@ export function WanStatusWidget() {
   );
 }
 
+function RangeToggle({ value, onChange }) {
+  return (
+    <div className="inline-flex rounded-md border border-border bg-secondary/40 p-0.5 widget-no-drag">
+      {[["live", "Live 1 h"], ["day", "24 h"]].map(([v, label]) => (
+        <button
+          key={v}
+          type="button"
+          onClick={() => onChange(v)}
+          className={`px-2 py-0.5 text-[10px] rounded ${value === v ? "bg-card text-foreground shadow" : "text-muted-foreground"}`}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export function TrafficChartWidget() {
-  const { snapshot } = useSystemData();
-  const traffic =
-    snapshot?.monitoredCount > 0 && snapshot?.traffic?.length
-      ? snapshot.traffic
-      : emptyTrafficSeries();
+  const [range, setRange] = useState("live");
+  const liveData = useDashboardLive(range === "live");
+  const { snapshot, sources } = useSystemData();
+  const equipmentById = new Map((sources?.equipment || []).map((e) => [e.id, e]));
+  const switchProblems = (sources?.snmpSwitches?.profiles || [])
+    .filter((p) => p.enabled !== false && p.lastPollError)
+    .map((p) => `${equipmentById.get(p.equipmentId)?.name || "Switch"}: ${p.lastPollError}`);
+  const dayTraffic = snapshot?.traffic?.length ? snapshot.traffic : emptyTrafficSeries();
+  const liveTraffic = (liveData?.traffic || []).map((p) => ({ ...p, time: clockLabel(p.t) }));
+  const traffic = range === "live" ? liveTraffic : dayTraffic;
+  const live = range === "live" && liveData?.trafficNow ? liveData.trafficNow : snapshot?.trafficLive;
+  const hasTraffic = range === "live" ? liveTraffic.some((p) => p.inMbps || p.outMbps) : snapshot?.trafficSource === "snmp";
 
   return (
     <Card>
       <div className="p-5 h-full flex flex-col">
-        <div className="flex items-center justify-between mb-4">
+        <div className="flex items-center justify-between mb-4 gap-2">
           <h3 className="text-xs font-semibold text-foreground uppercase tracking-widest flex items-center gap-2">
             <BarChart3 size={12} className="text-primary" />
-            Network Traffic (24h)
+            Network Traffic
           </h3>
-          <div className="flex gap-3 text-[10px] text-muted-foreground">
-            <span className="flex items-center gap-1.5">
-              <span className="w-1.5 h-1.5 rounded-full bg-primary" />In
-            </span>
-            <span className="flex items-center gap-1.5">
-              <span className="w-1.5 h-1.5 rounded-full bg-cyan-400" />Out
-            </span>
+          <div className="flex items-center gap-3 text-[10px] text-muted-foreground">
+            <RangeToggle value={range} onChange={setRange} />
+            {hasTraffic ? (
+              <span className="font-medium text-foreground tabular-nums">
+                {Number(live?.inMbps || 0).toFixed(1)} ↓ · {Number(live?.outMbps || 0).toFixed(1)} ↑ Mbps
+              </span>
+            ) : (
+              <span>Waiting for switch counters</span>
+            )}
           </div>
         </div>
-        <div className="flex-1 min-h-0">
+        <div className="flex-1 min-h-0 relative">
+          {!hasTraffic && (
+            <p className="absolute inset-x-4 top-1/2 -translate-y-1/2 z-10 text-center text-[11px] text-muted-foreground">
+              {switchProblems.length
+                ? `No switch is reporting traffic yet. ${switchProblems.slice(0, 2).join(" ")}`
+                : "No switch is reporting traffic yet. Add your switches with their SSH login in Core Network → Switches; traffic appears from the second poll (about a minute)."}
+            </p>
+          )}
           <ResponsiveContainer width="100%" height="100%">
             <AreaChart data={traffic} margin={{ top: 4, right: 4, bottom: 0, left: -24 }}>
               <defs>
@@ -396,10 +478,10 @@ export function TrafficChartWidget() {
                 </linearGradient>
               </defs>
               <CartesianGrid strokeDasharray="3 3" stroke="hsl(217 33% 17% / 0.8)" />
-              <XAxis dataKey="time" tick={{ fontSize: 8, fill: "hsl(215 20% 45%)" }} interval={7} />
+              <XAxis dataKey="time" tick={{ fontSize: 8, fill: "hsl(215 20% 45%)" }} interval="preserveStartEnd" minTickGap={30} />
               <YAxis tick={{ fontSize: 8, fill: "hsl(215 20% 45%)" }} unit="M" />
               <Tooltip content={<ChartTooltip />} />
-              <Area type="monotone" dataKey="inMbps" stroke="#06b6d4" fill="url(#gCyan)" strokeWidth={1.5} name="In" unit=" Mbps" dot={false} />
+              <Area isAnimationActive={false} type="monotone" dataKey="inMbps" stroke="#06b6d4" fill="url(#gCyan)" strokeWidth={1.5} name="In" unit=" Mbps" dot={false} />
               <Area type="monotone" dataKey="outMbps" stroke="#22d3ee" fill="url(#gTeal)" strokeWidth={1.5} name="Out" unit=" Mbps" dot={false} />
             </AreaChart>
           </ResponsiveContainer>
@@ -410,32 +492,66 @@ export function TrafficChartWidget() {
 }
 
 export function WanLatencyWidget() {
-  const { snapshot } = useSystemData();
-  const wanLatency = buildWanLatencySeries(snapshot?.wan);
+  const [range, setRange] = useState("live");
+  const summary = useDashboardSummary();
+  const liveData = useDashboardLive(range === "live");
+  const wan = summary?.wan;
+  const daySeries = wan?.series?.length ? wan.series : emptyWanLatencySeries();
+  const liveSeries = (liveData?.wan || []).map((p) => ({ ...p, hour: clockLabel(p.t) }));
+  const measured = (range === "live" ? liveSeries : daySeries).filter((p) => p.latency != null);
+  const avg = measured.length ? Math.round(measured.reduce((a, p) => a + p.latency, 0) / measured.length) : null;
+  const lost = range === "live" ? liveSeries.filter((p) => !p.up).length : 0;
+  const latest = range === "live" ? liveSeries[liveSeries.length - 1] : null;
 
   return (
     <Card>
       <div className="p-5 h-full flex flex-col">
         <h3 className="text-xs font-semibold text-foreground uppercase tracking-widest flex items-center gap-2 mb-4">
           <Radio size={12} className="text-yellow-400" />
-          WAN Latency (24h)
+          WAN Latency
+          <span className="ml-auto flex items-center gap-2 normal-case tracking-normal font-normal text-[10px] text-muted-foreground">
+            {wan && (
+              <span>
+                {wan.status === "down"
+                  ? `Internet not reachable (ping ${wan.target})`
+                  : `Now ${Math.round(latest?.latency ?? wan.lastMs ?? 0)} ms${avg != null ? ` · ${range === "live" ? "hour" : "24 h"} avg ${avg} ms` : ""}${lost ? ` · ${lost} lost` : ""}`}
+              </span>
+            )}
+            <RangeToggle value={range} onChange={setRange} />
+          </span>
         </h3>
-        <div className="flex-1 min-h-0">
+        <div className="flex-1 min-h-0 relative">
+          {!measured.length && (
+            <p className="absolute inset-x-4 top-1/2 -translate-y-1/2 z-10 text-center text-[11px] text-muted-foreground">
+              {wan ? `Measuring the time to reach the internet (ping ${wan.target} every 15 seconds).` : "Loading…"}
+            </p>
+          )}
           <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={wanLatency} margin={{ top: 4, right: 4, bottom: 0, left: -24 }} barSize={5}>
-              <CartesianGrid strokeDasharray="3 3" stroke="hsl(217 33% 17% / 0.8)" vertical={false} />
-              <XAxis dataKey="hour" tick={{ fontSize: 8, fill: "hsl(215 20% 45%)" }} interval={5} />
-              <YAxis tick={{ fontSize: 8, fill: "hsl(215 20% 45%)" }} unit="ms" />
-              <Tooltip content={<ChartTooltip />} />
-              <ReferenceLine y={100} stroke="#fbbf24" strokeDasharray="4 2" strokeWidth={1} opacity={0.5} />
-              <Bar dataKey="latency" radius={[2, 2, 0, 0]} name="Latency" unit="ms"
-                shape={props => {
-                  const { x, y, width, height, value } = props;
-                  return <rect x={x} y={y} width={width} height={height} rx={2} ry={2}
-                    fill={value > 100 ? "#f87171" : "#06b6d4"} opacity={0.8} />;
-                }}
-              />
-            </BarChart>
+            {range === "live" ? (
+              <LineChart data={liveSeries} margin={{ top: 4, right: 4, bottom: 0, left: -24 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="hsl(217 33% 17% / 0.8)" vertical={false} />
+                <XAxis dataKey="hour" tick={{ fontSize: 8, fill: "hsl(215 20% 45%)" }} interval="preserveStartEnd" minTickGap={30} />
+                <YAxis tick={{ fontSize: 8, fill: "hsl(215 20% 45%)" }} unit="ms" />
+                <Tooltip content={<ChartTooltip />} />
+                <ReferenceLine y={100} stroke="#fbbf24" strokeDasharray="4 2" strokeWidth={1} opacity={0.5} />
+                <Line isAnimationActive={false} type="monotone" dataKey="latency" stroke="#06b6d4" strokeWidth={1.5} dot={false} connectNulls={false} name="Latency" unit=" ms" />
+              </LineChart>
+            ) : (
+              <BarChart data={daySeries} margin={{ top: 4, right: 4, bottom: 0, left: -24 }} barSize={5}>
+                <CartesianGrid strokeDasharray="3 3" stroke="hsl(217 33% 17% / 0.8)" vertical={false} />
+                <XAxis dataKey="hour" tick={{ fontSize: 8, fill: "hsl(215 20% 45%)" }} interval={5} />
+                <YAxis tick={{ fontSize: 8, fill: "hsl(215 20% 45%)" }} unit="ms" />
+                <Tooltip content={<ChartTooltip />} />
+                <ReferenceLine y={100} stroke="#fbbf24" strokeDasharray="4 2" strokeWidth={1} opacity={0.5} />
+                <Bar dataKey="latency" radius={[2, 2, 0, 0]} name="Latency" unit="ms"
+                  shape={props => {
+                    const { x, y, width, height, value } = props;
+                    return <rect x={x} y={y} width={width} height={height} rx={2} ry={2}
+                      fill={value > 100 ? "#f87171" : "#06b6d4"} opacity={0.8} />;
+                  }}
+                />
+              </BarChart>
+            )}
           </ResponsiveContainer>
         </div>
       </div>
@@ -565,8 +681,8 @@ export function CiscoSwitchesWidget() {
         ) : !ciscoSwitches.length ? (
           <div className="flex-1 text-xs text-muted-foreground">
             <p>No Cisco switches configured.</p>
-            <Link to="/snmp?tab=cisco" className="mt-3 inline-flex items-center gap-1 text-primary hover:underline">
-              Core Network → Cisco Switches <ArrowRight size={10} />
+            <Link to="/snmp?tab=switches" className="mt-3 inline-flex items-center gap-1 text-primary hover:underline">
+              Core Network → Switches <ArrowRight size={10} />
             </Link>
           </div>
         ) : (
@@ -580,7 +696,7 @@ export function CiscoSwitchesWidget() {
                 return (
                   <Link
                     key={sw.id}
-                    to="/snmp?tab=cisco"
+                    to="/snmp?tab=switches"
                     className="flex items-center gap-2 py-1 rounded-lg hover:bg-secondary/40 px-1 -mx-1 transition-colors group"
                   >
                     <span className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${!sw.enabled ? "bg-muted-foreground/50" : online ? "bg-emerald-500" : "bg-red-500"}`} />
@@ -592,7 +708,7 @@ export function CiscoSwitchesWidget() {
                 );
               })}
             </div>
-            <Link to="/snmp?tab=cisco" className="inline-flex items-center gap-1 text-[10px] text-primary hover:underline">
+            <Link to="/snmp?tab=switches" className="inline-flex items-center gap-1 text-[10px] text-primary hover:underline">
               Manage switches <ArrowRight size={10} />
             </Link>
           </div>

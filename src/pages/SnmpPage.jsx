@@ -11,10 +11,7 @@ import {
   Server,
   Bell,
   SlidersHorizontal,
-  Trash2,
   Globe,
-  Cpu,
-  Wifi,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -60,38 +57,33 @@ import SnmpSwitchSettingsDrawer from "@/components/snmp/SnmpSwitchSettingsDrawer
 import SnmpWanManagementPanel from "@/components/snmp/SnmpWanManagementPanel";
 import { loadWanManagement, saveWanManagement } from "@/api/wanManagementApi";
 import { DEFAULT_WAN_MANAGEMENT } from "@/lib/wan/wanManagementSettings";
-import CiscoSwitchesPage from "@/pages/CiscoSwitchesPage";
-import CiscoWirelessPage from "@/pages/CiscoWirelessPage";
-
-const HEALTH_BORDER = {
-  healthy: "border-l-emerald-500",
-  warning: "border-l-amber-500",
-  critical: "border-l-red-500",
-  disabled: "border-l-slate-600",
-  unknown: "border-l-slate-500",
-};
+import SwitchesAndWirelessTab from "@/components/snmp/SwitchesAndWirelessTab";
+import NetworkAtAGlance from "@/components/snmp/NetworkAtAGlance";
 
 function EmptyFleetPrompt({ onRegister }) {
   return (
     <div className="glass rounded-2xl p-12 text-center border border-border">
       <Server size={48} className="mx-auto text-muted-foreground mb-4 opacity-60" />
-      <h2 className="text-lg font-semibold">Build your Core Network fleet</h2>
+      <h2 className="text-lg font-semibold">Add your switches</h2>
       <p className="text-sm text-muted-foreground mt-2 max-w-lg mx-auto">
-        Register switches, Peplink WAN routers, and firewalls from Equipment. Poll IF-MIB and
-        vendor APIs for interface status, traffic, and WAN/cellular health.
+        Add each switch with its IP address and SSH login in the Switches tab. It then shows up here,
+        in the inventory, in monitoring and on the dashboard.
       </p>
       <button
         type="button"
         onClick={onRegister}
         className="mt-6 inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-primary text-primary-foreground text-sm font-medium"
       >
-        <Plus size={16} /> Register first device
+        <Plus size={16} /> Add a switch
       </button>
     </div>
   );
 }
 
-const VALID_TABS = new Set(["overview", "switches", "cisco", "wireless", "wan", "alerts", "settings"]);
+const VALID_TABS = new Set(["overview", "switches", "wan", "alerts", "settings"]);
+// Fleet, Cisco Switches and Wireless used to be separate tabs; old links land on the merged one.
+const TAB_ALIASES = { cisco: "switches", wireless: "switches", fleet: "switches" };
+const resolveTab = (q) => (q && VALID_TABS.has(q) ? q : TAB_ALIASES[q] || null);
 
 export default function SnmpPage() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -101,8 +93,7 @@ export default function SnmpPage() {
   const [selectedPort, setSelectedPort] = useState(null);
   const [portView, setPortView] = useState(DEFAULT_SNMP_GLOBAL.defaultPortView);
   const [tab, setTab] = useState(() => {
-    const q = searchParams.get("tab");
-    return q && VALID_TABS.has(q) ? q : "overview";
+    return resolveTab(searchParams.get("tab")) || "overview";
   });
   const [loading, setLoading] = useState(true);
   const [polling, setPolling] = useState(false);
@@ -126,8 +117,8 @@ export default function SnmpPage() {
   }, [state.profiles.length]);
 
   useEffect(() => {
-    const q = searchParams.get("tab");
-    if (q && VALID_TABS.has(q) && q !== tab) setTab(q);
+    const q = resolveTab(searchParams.get("tab"));
+    if (q && q !== tab) setTab(q);
   }, [searchParams, tab]);
 
   const handleTabChange = useCallback(
@@ -140,34 +131,6 @@ export default function SnmpPage() {
       }
     },
     [setSearchParams]
-  );
-
-  const ciscoTabPanel = (
-    <TabsContent value="cisco" className="mt-0">
-      <div className="rounded-2xl border border-border overflow-hidden min-h-[calc(100vh-14rem)]">
-        <CiscoSwitchesPage embedded />
-      </div>
-    </TabsContent>
-  );
-
-  const wirelessTabPanel = (
-    <TabsContent value="wireless" className="mt-0">
-      <div className="rounded-2xl border border-border overflow-hidden min-h-[calc(100vh-14rem)]">
-        <CiscoWirelessPage embedded />
-      </div>
-    </TabsContent>
-  );
-
-  const ciscoTabTrigger = (
-    <TabsTrigger value="cisco" className="gap-1.5">
-      <Cpu size={14} /> Cisco Switches
-    </TabsTrigger>
-  );
-
-  const wirelessTabTrigger = (
-    <TabsTrigger value="wireless" className="gap-1.5">
-      <Wifi size={14} /> Wireless
-    </TabsTrigger>
   );
 
   const load = useCallback(async () => {
@@ -485,6 +448,44 @@ export default function SnmpPage() {
     }
   };
 
+  const glance = (
+    <NetworkAtAGlance
+      enriched={enriched}
+      onOpenSwitches={() => handleTabChange("switches")}
+      onOpenWan={() => handleTabChange("wan")}
+    />
+  );
+
+  const switchesTab = (
+    <SwitchesAndWirelessTab
+      enriched={enriched}
+      equipment={equipment}
+      selectedId={selectedId}
+      onSelect={(id) => {
+        setSelectedId(id);
+        setSelectedPort(null);
+      }}
+      onRemoveFromFleet={removeFromFleet}
+      onChanged={load}
+      renderFleetWorkspace={(sw) => (
+        <SnmpSwitchWorkspace
+          sw={sw}
+          equipment={equipment}
+          portView={portView}
+          onPortViewChange={setPortView}
+          showInactivePorts={state.global?.showInactivePorts !== false}
+          selectedPort={selectedPort}
+          onSelectPort={setSelectedPort}
+          polling={polling}
+          testingPort={testingPort}
+          onPoll={runPollOne}
+          onTestPort={runTestPort}
+          onEditSettings={() => setEditProfile(sw)}
+        />
+      )}
+    />
+  );
+
   if (loading) {
     return (
       <div className="min-h-screen flex items-center justify-center text-muted-foreground">
@@ -515,7 +516,7 @@ export default function SnmpPage() {
             Core Network
           </h1>
           <p className="text-sm text-muted-foreground mt-0.5">
-            Managed switches, Cisco Catalyst fleet, WAN routers, and firewalls — health, interfaces, and cable faults
+            Switches, wireless controllers, WAN routers and firewalls in one place: ports, traffic and management
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -553,10 +554,8 @@ export default function SnmpPage() {
               <LayoutDashboard size={14} /> Overview
             </TabsTrigger>
             <TabsTrigger value="switches" className="gap-1.5">
-              <Server size={14} /> Fleet
+              <Server size={14} /> Switches
             </TabsTrigger>
-            {ciscoTabTrigger}
-            {wirelessTabTrigger}
             <TabsTrigger value="wan" className="gap-1.5">
               <Globe size={14} /> WAN Management
             </TabsTrigger>
@@ -568,16 +567,14 @@ export default function SnmpPage() {
             </TabsTrigger>
           </TabsList>
 
-          <TabsContent value="overview" className="mt-0">
-            <EmptyFleetPrompt onRegister={openAddModal} />
+          <TabsContent value="overview" className="mt-0 space-y-6">
+            {glance}
+            <EmptyFleetPrompt onRegister={() => handleTabChange("switches")} />
           </TabsContent>
 
           <TabsContent value="switches" className="mt-0">
-            <EmptyFleetPrompt onRegister={openAddModal} />
+            {switchesTab}
           </TabsContent>
-
-          {ciscoTabPanel}
-          {wirelessTabPanel}
 
           <TabsContent value="wan" className="mt-0">
             <SnmpWanManagementPanel
@@ -614,10 +611,8 @@ export default function SnmpPage() {
               <LayoutDashboard size={14} /> Overview
             </TabsTrigger>
             <TabsTrigger value="switches" className="gap-1.5">
-              <Server size={14} /> Fleet
+              <Server size={14} /> Switches
             </TabsTrigger>
-            {ciscoTabTrigger}
-            {wirelessTabTrigger}
             <TabsTrigger value="wan" className="gap-1.5">
               <Globe size={14} /> WAN Management
             </TabsTrigger>
@@ -635,6 +630,7 @@ export default function SnmpPage() {
           </TabsList>
 
           <TabsContent value="overview" className="mt-0 space-y-8">
+            {glance}
             <SnmpFleetOverview
               summary={summary}
               enriched={enriched}
@@ -653,91 +649,8 @@ export default function SnmpPage() {
           </TabsContent>
 
           <TabsContent value="switches" className="mt-0">
-            <div className="grid lg:grid-cols-[260px_1fr] gap-5">
-              <aside className="space-y-2">
-                <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide px-1">
-                  Fleet ({enriched.length})
-                </p>
-                {enriched.map((sw) => {
-                  const up = sw.ports.filter((p) => p.status === "up").length;
-                  return (
-                    <div
-                      key={sw.id}
-                      className={`relative rounded-xl border border-border border-l-4 transition-all ${
-                        HEALTH_BORDER[sw.health?.status] || HEALTH_BORDER.unknown
-                      } ${selected?.id === sw.id ? "bg-primary/10 ring-1 ring-primary/30" : "bg-card/40 hover:bg-secondary/30"}`}
-                    >
-                    <div
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => {
-                        setSelectedId(sw.id);
-                        setSelectedPort(null);
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") {
-                          setSelectedId(sw.id);
-                          setSelectedPort(null);
-                        }
-                      }}
-                      className="w-full text-left p-3 cursor-pointer pr-10"
-                    >
-                      <div className="flex items-center gap-2">
-                        <p className="font-medium text-sm truncate flex-1">{sw.displayName}</p>
-                        {sw.roleLabel && (
-                          <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-secondary text-muted-foreground shrink-0">
-                            {sw.roleLabel}
-                          </span>
-                        )}
-                        {sw.deviceRole === "wan_router" && (
-                          <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-primary/15 text-primary border border-primary/25 shrink-0">
-                            WAN
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-xs font-mono text-muted-foreground">{sw.ip || "No IP"}</p>
-                      {sw.model && (
-                        <p className="text-xs font-mono text-muted-foreground/80 truncate">{sw.model}</p>
-                      )}
-                      <p className="text-xs text-muted-foreground mt-1">
-                        {sw.deviceRole === "wan_router" ? "Configured in WAN Management" : sw.ports.length ? `${up}/${sw.ports.length} up` : "Not polled"}
-                        {sw.enabled === false && " · Disabled"}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      title="Remove from fleet"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        removeFromFleet(sw.id);
-                      }}
-                      className="absolute top-2 right-2 p-1.5 rounded-lg text-muted-foreground hover:text-red-400 hover:bg-red-500/10"
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                    </div>
-                  );
-                })}
-              </aside>
-              <SnmpSwitchWorkspace
-                sw={selected}
-                equipment={equipment}
-                portView={portView}
-                onPortViewChange={setPortView}
-                showInactivePorts={state.global?.showInactivePorts !== false}
-                selectedPort={selectedPort}
-                onSelectPort={setSelectedPort}
-                polling={polling}
-                testingPort={testingPort}
-                onPoll={runPollOne}
-                onTestPort={runTestPort}
-                onEditSettings={() => setEditProfile(selected)}
-              />
-            </div>
+            {switchesTab}
           </TabsContent>
-
-          {ciscoTabPanel}
-          {wirelessTabPanel}
 
           <TabsContent value="wan" className="mt-0">
             <SnmpWanManagementPanel

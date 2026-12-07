@@ -111,6 +111,7 @@ export function normalizeLastPoll(raw) {
     source: raw.source || null,
     ports,
     trafficHistory: Array.isArray(raw.trafficHistory) ? raw.trafficHistory : [],
+    trafficHourly: Array.isArray(raw.trafficHourly) ? raw.trafficHourly : [],
     peplinkMeta: raw.peplinkMeta || null,
   };
 }
@@ -422,11 +423,29 @@ export function appendTrafficHistory(lastPoll, inMbps, outMbps, maxSamples = 24)
   const time = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   hist.push({
     time,
+    at: new Date().toISOString(),
     inMbps: Math.round(inMbps * 10) / 10,
     outMbps: Math.round(outMbps * 10) / 10,
   });
   while (hist.length > maxSamples) hist.shift();
   return hist;
+}
+
+/** Hourly in/out averages for the last 24 hours (the dashboard's 24 h traffic chart). */
+export function appendTrafficHourly(lastPoll, inMbps, outMbps, now = Date.now()) {
+  const start = new Date(now);
+  start.setMinutes(0, 0, 0);
+  const hourStart = start.getTime();
+  const rows = (lastPoll?.trafficHourly || []).filter((r) => r.hourStart > now - 24 * 3600 * 1000).map((r) => ({ ...r }));
+  let row = rows.find((r) => r.hourStart === hourStart);
+  if (!row) {
+    row = { hourStart, n: 0, inSum: 0, outSum: 0 };
+    rows.push(row);
+  }
+  row.n += 1;
+  row.inSum = Math.round((row.inSum + (Number(inMbps) || 0)) * 10) / 10;
+  row.outSum = Math.round((row.outSum + (Number(outMbps) || 0)) * 10) / 10;
+  return rows.sort((a, b) => a.hourStart - b.hourStart).slice(-24);
 }
 
 export function mergePollIntoProfile(profile, pollResult, options = {}) {
@@ -436,11 +455,15 @@ export function mergePollIntoProfile(profile, pollResult, options = {}) {
     portCountFromModel(equipment?.model, profile.portCount) ||
     chassis?.portCount ||
     profile.portCount;
-  const rawPorts = mapPollToUiPorts(pollResult.ports, effectiveCount);
-  const ports = chassis ? deployPortsOnDevice(rawPorts, chassis) : rawPorts;
+  // Cisco SSH polls return the real interface list. Keep all of it: a stack
+  // has more ports than one chassis, and trimming to one chassis loses members.
+  const realInterfaces = pollResult.source === "cisco-ssh" && (pollResult.ports || []).length > 0;
+  const rawPorts = mapPollToUiPorts(pollResult.ports, realInterfaces ? null : effectiveCount);
+  const ports = chassis && !realInterfaces ? deployPortsOnDevice(rawPorts, chassis) : rawPorts;
   const totalIn = ports.filter((p) => !p.slotEmpty).reduce((s, p) => s + (p.inMbps || 0), 0);
   const totalOut = ports.filter((p) => !p.slotEmpty).reduce((s, p) => s + (p.outMbps || 0), 0);
-  const maxSamples = options.trafficHistorySamples ?? 24;
+  // Keep at least an hour of 30-second samples for the dashboard's live chart.
+  const maxSamples = Math.max(Number(options.trafficHistorySamples) || 24, 150);
   const lastPoll = {
     sysUptime: pollResult.sysUptime ?? profile.lastPoll?.sysUptime,
     sysName: pollResult.sysName || pollResult.name,
@@ -448,6 +471,7 @@ export function mergePollIntoProfile(profile, pollResult, options = {}) {
     source: pollResult.source,
     ports,
     trafficHistory: appendTrafficHistory(profile.lastPoll, totalIn, totalOut, maxSamples),
+    trafficHourly: appendTrafficHourly(profile.lastPoll, totalIn, totalOut),
     peplinkMeta: pollResult.peplinkMeta || profile.lastPoll?.peplinkMeta || null,
   };
   return {

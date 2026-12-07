@@ -109,20 +109,26 @@ import {
   normalizeCiscoWlcController,
 } from "../src/lib/network/ciscoWlcSettings.js";
 import { applyFactoryResetToDb, PLATFORM_RESET_CONFIRM } from "../src/lib/platformFactoryResetData.js";
-import { loadPersistedDb, queueSave, pingAllOnStartup } from "./persistence.js";
+import { loadPersistedDb, queueSave, flushSave, pingAllOnStartup } from "./persistence.js";
+import { config } from "./lib/config.js";
+import { createAuth, sanitizeUser } from "./lib/auth.js";
+import { registerStandaloneFeatures, serveFrontend } from "./lib/standalone.js";
+import { repairEquipmentData } from "./lib/dataRepair.js";
 import { addClient, broadcast, clientCount } from "./events.js";
+import { listLanIPv4Addresses, buildPublicOrigin } from "./lanAccess.js";
 import { getDb, seedTypes, listTypes, listConfigs, getConfig, createConfig, updateConfig, deleteConfig, logEvent, getLogs, getDashboardStats, getCategories } from "./db/database.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 /** Set WAVEGUARD_USE_MOCK_SCAN=true only for demos without LAN access. */
-const USE_MOCK_SCAN = process.env.WAVEGUARD_USE_MOCK_SCAN === "true";
-const uploadsDir = path.join(__dirname, "uploads");
-fs.mkdirSync(uploadsDir, { recursive: true });
-const capturesDir = path.join(__dirname, ".captures");
+const USE_MOCK_SCAN = config.useMockScan;
+const uploadsDir = config.uploadsDir;
+const capturesDir = config.capturesDir;
 const captureStore = createCaptureStore(capturesDir);
 
 const app = express();
-const PORT = 3002;
+app.disable("x-powered-by");
+app.set("trust proxy", "loopback");
+const PORT = config.port;
 const APP_ID = "mock-app";
 
 const upload = multer({
@@ -136,10 +142,23 @@ const upload = multer({
   limits: { fileSize: 10 * 1024 * 1024 },
 });
 
-app.use(cors());
-app.use(express.json({ limit: "50mb" }));
+// Same-origin by default (the UI is served by this process). Extra origins via WAVEGUARD_CORS_ORIGINS.
+app.use(cors({ origin: (origin, cb) => cb(null, !origin || config.corsOrigins.includes(origin)), credentials: true }));
 app.use((req, res, next) => {
-  if (req.method !== "GET") {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "SAMEORIGIN");
+  res.setHeader("Referrer-Policy", "same-origin");
+  next();
+});
+// Auth is created once the data store has loaded (below); requests before then get 503.
+let auth = null;
+let standalone = null;
+app.use((req, res, next) => (auth ? auth.middleware(req, res, next) : res.status(503).json({ message: "Starting up" })));
+app.use(express.json({ limit: "25mb" }));
+// Tool runs, logins and monitor checks are not data changes — don't trigger a save + UI-wide refresh.
+const NO_CHANGE_BROADCAST = /^\/api\/(tools|auth|system\/update|monitors\/[^/]+\/check|notifications\/channels\/[^/]+\/test|apps\/[^/]+\/auth)(\/|$)/;
+app.use((req, res, next) => {
+  if (req.method !== "GET" && !NO_CHANGE_BROADCAST.test(req.path)) {
     const originalJson = res.json.bind(res);
     res.json = (body) => {
       queueSave(db);
@@ -160,31 +179,9 @@ function sanitizeObject(obj) {
 }
 
 // ---- In-memory data store ----
-const WAVE_ADMIN_PASSWORD = process.env.WAVE_ADMIN_PASSWORD || "Wave-avi23!";
-
 const db = {
-  users: [
-    {
-      id: "user-admin",
-      username: "WaveAdmin",
-      email: "waveadmin@local",
-      name: "Wave Admin",
-      full_name: "Wave Admin",
-      role: "admin",
-      password: WAVE_ADMIN_PASSWORD,
-      created_date: new Date().toISOString(),
-    },
-    {
-      id: "user-2",
-      username: "tech",
-      email: "tech@waveguard.test",
-      name: "Tech User",
-      full_name: "Tech User",
-      role: "user",
-      password: process.env.WAVE_TECH_PASSWORD || "password123",
-      created_date: new Date().toISOString(),
-    },
-  ],
+  // Accounts are created by lib/auth.js ensureAdmin() on first boot — no default passwords.
+  users: [],
   backups: [],
   sessions: {},
   deviceGroups: [
@@ -263,9 +260,25 @@ const db = {
 const persisted = loadPersistedDb();
 if (persisted) {
   Object.assign(db, persisted);
+  {
+    const switchRow = (db.systemSettings || []).find((s) => s.key === SNMP_SWITCHES_SETTINGS_KEY);
+    if (switchRow && typeof switchRow.value === "string") {
+      try { switchRow.value = JSON.parse(switchRow.value); } catch { /* leave as is */ }
+    }
+    const report = repairEquipmentData(db, { switchProfiles: switchRow?.value?.profiles || [] });
+    if (Object.values(report).some(Boolean)) {
+      console.log("[waveguard] Equipment data repaired:", JSON.stringify(report));
+      queueSave(db);
+    }
+  }
   db.equipment.forEach(e => { e.status = "unknown"; });
   pingAllOnStartup(db.equipment).catch(() => {});
 }
+
+// ---- Authentication (must be registered before every other route) ----
+auth = createAuth(db, { onChange: () => queueSave(db) });
+auth.ensureAdmin();
+auth.registerRoutes(app);
 
 // ---- Helpers ----
 function enrichEquipmentMeta(item) {
@@ -470,12 +483,13 @@ function getMockDevices() {
 }
 
 function equipmentToTopologyNode(e) {
+  const ip = String(e.ip || "").trim();
   return {
-    id: e.id,
+    id: e.id || (ip ? `ip-${ip}` : `name-${String(e.name || "device").trim()}`),
     name: e.name,
     category: e.category || "Unknown",
     model: e.model || e.vendor || "Unknown",
-    ip: e.ip,
+    ip,
     mac: e.mac || "",
     status: e.status || "online",
     location: e.location || "",
@@ -485,21 +499,21 @@ function equipmentToTopologyNode(e) {
     hostname: e.name,
     vendor: e.vendor || "",
     openPorts: e.openPorts || [],
+    waveguardClassification: e.waveguardClassification,
+    inventoryOnly: e.inventoryOnly,
   };
 }
 
-/** Merge registered monitored/inventory equipment into a topology scan result. */
+/** Merge registered equipment with an IP into a topology scan result. */
 function mergeRegisteredEquipmentIntoTopology(scanResult) {
   const registered = db.equipment.filter(
-    (e) =>
-      e.ip &&
-      (e.waveguardClassification === "monitored" || e.waveguardClassification === "inventory")
+    (e) => Boolean(e?.ip) && e.waveguardClassification !== "ignored"
   );
   const byIp = new Map((scanResult.devices || []).map((d) => [d.ip, d]));
   for (const eq of registered) {
     const node = equipmentToTopologyNode(eq);
     if (byIp.has(eq.ip)) {
-      byIp.set(eq.ip, { ...byIp.get(eq.ip), ...node, id: eq.id });
+      byIp.set(eq.ip, { ...byIp.get(eq.ip), ...node, id: eq.id || node.id });
     } else {
       byIp.set(eq.ip, node);
     }
@@ -557,86 +571,8 @@ function getTopologyScanResult() {
 }
 
 // ============================================================
-// AUTH
-// ============================================================
-function findUserByIdentifier(identifier) {
-  const id = (identifier || "").trim().toLowerCase();
-  return db.users.find(
-    (u) =>
-      u.email?.toLowerCase() === id ||
-      u.username?.toLowerCase() === id
-  );
-}
-
-function sanitizeUser(user) {
-  if (!user) return null;
-  const { password, ...safe } = user;
-  return safe;
-}
-
-app.post("/api/apps/:appId/auth/login", (req, res) => {
-  const { email, password, username } = req.body;
-  const identifier = email || username;
-  const user = findUserByIdentifier(identifier);
-  if (!user || password !== user.password) {
-    return res.status(401).json({ message: "Invalid username or password", code: "auth_error" });
-  }
-  const token = "mock-access-token-" + Date.now();
-  db.sessions[token] = user.id;
-  res.json({ access_token: token, user: sanitizeUser(user), expires_in: 86400 });
-});
-
-app.post("/api/apps/:appId/auth/register", (req, res) => {
-  const { email, password } = req.body;
-  const user = { id: "user-" + Date.now(), email, name: email.split("@")[0], role: "user", created_date: new Date().toISOString() };
-  db.users.push(user);
-  res.json({ message: "Registration successful. Please verify your email.", user_id: user.id });
-});
-
-app.post("/api/apps/:appId/auth/verify-otp", (req, res) => {
-  res.json({ access_token: "mock-access-token-" + Date.now(), message: "Email verified successfully" });
-});
-
-app.post("/api/apps/:appId/auth/resend-otp", (req, res) => {
-  res.json({ message: "OTP resent successfully" });
-});
-
-app.post("/api/apps/:appId/auth/reset-password-request", (req, res) => {
-  res.json({ message: "If the email exists, a reset link has been sent." });
-});
-
-app.post("/api/apps/:appId/auth/reset-password", (req, res) => {
-  res.json({ message: "Password has been reset successfully." });
-});
-
-app.post("/api/apps/:appId/auth/change-password", (req, res) => {
-  res.json({ message: "Password changed successfully." });
-});
-
-app.get("/api/apps/:appId/entities/User/me", (req, res) => {
-  const user = getRequestUser(req);
-  res.json(sanitizeUser(user || db.users[0]));
-});
-
-app.put("/api/apps/:appId/entities/User/me", (req, res) => {
-  Object.assign(db.users[0], req.body);
-  res.json(db.users[0]);
-});
-
-app.post("/api/apps/:appId/runtime/users/invite-user", (req, res) => {
-  const { user_email, userEmail, role } = req.body;
-  const email = user_email || userEmail;
-  const user = { id: "user-" + Date.now(), email, name: email.split("@")[0], role: role || "user", created_date: new Date().toISOString() };
-  db.users.push(user);
-  res.json({ message: "Invitation sent", user, data: user });
-});
-
-app.post("/api/apps/:appId/users/invite-user", (req, res) => {
-  const { userEmail, role } = req.body;
-  const user = { id: "user-" + Date.now(), email: userEmail, name: userEmail.split("@")[0], role: role || "user", created_date: new Date().toISOString() };
-  db.users.push(user);
-  res.json({ message: "Invitation sent", user });
-});
+// AUTH — see lib/auth.js (registered right after the data store loads)
+app.get("/ws-user-apps/socket.io/", (req, res) => res.json({}));
 
 // ============================================================
 // FUNCTIONS
@@ -700,6 +636,16 @@ app.post("/api/apps/:appId/functions/geoLocation", async (req, res) => {
   try {
     const ip = typeof req.body?.ip === "string" ? req.body.ip.trim() : "";
     const result = await lookupIpGeolocation(ip || undefined);
+    // Free lookup services rate-limit; keep the last good answer so the card
+    // never goes blank because one lookup failed.
+    const cacheRow = db.systemSettings.find((s) => s.key === "last-geo-location");
+    if (result?.success) {
+      if (cacheRow) cacheRow.value = result;
+      else db.systemSettings.push({ id: `setting-geo-${Date.now()}`, key: "last-geo-location", value: result });
+      queueSave(db);
+      return res.json(result);
+    }
+    if (cacheRow?.value?.success) return res.json({ ...cacheRow.value, stale: true, lastError: result?.error });
     res.json(result);
   } catch (err) {
     console.error("[geoLocation]", err);
@@ -1212,6 +1158,8 @@ async function pollProfileAndSave(profile) {
           snmpVersion: profile.snmpVersion === "3" ? "3" : "2c",
         });
         poll = mergeCiscoIntoPoll(poll, snapshot, eq);
+      } else if (!poll?.ports?.some((p) => p.status === "up")) {
+        poll = { ...poll, error: `No SSH login saved for ${opts.ip}. Add it in Core Network → Switches, or set the switch's SNMP community.` };
       }
     } catch (err) {
       console.warn("[pollProfileAndSave] Cisco enrich failed:", err.message);
@@ -2407,12 +2355,31 @@ app.post("/api/apps/:appId/functions/ciscoCommand", async (req, res) => {
         closeCiscoSwitchClient(conn.host);
         return res.json({ success: true, host: conn.host });
       }
+      case "getMulticast": {
+        const multicast = await client.getMulticast();
+        return res.json({ success: true, host: conn.host, multicast });
+      }
+      case "portAction":
+      case "saveConfig": {
+        // Changing the switch is for admins and technicians only.
+        const role = req.user?.role;
+        if (role && !["admin", "technician"].includes(role)) {
+          return res.status(403).json({ success: false, error: "Only admins and technicians can change switch ports" });
+        }
+        const result = op === "saveConfig"
+          ? await client.saveConfig()
+          : await client.portAction({
+              action: req.body.action,
+              port: req.body.port,
+              vlan: req.body.vlan,
+              description: req.body.description,
+            });
+        console.info(`[cisco] ${req.user?.username || "user"}: ${op === "saveConfig" ? "save config" : `${req.body.action} ${req.body.port}`} on ${conn.host}`);
+        return res.json({ success: true, host: conn.host, ...result });
+      }
       case "setPortEnabled": {
-        // Reserved — write support is a follow-up PR.
-        return res.status(501).json({
-          success: false,
-          error: "Port admin shutdown not yet supported. Coming in the next release.",
-        });
+        const result = await client.portAction({ action: req.body.enabled === false ? "shutdown" : "enable", port: req.body.port });
+        return res.json({ success: true, host: conn.host, ...result });
       }
       default:
         return res.status(400).json({ success: false, error: `unknown op ${op}` });
@@ -3134,20 +3101,13 @@ app.post("/api/apps/:appId/functions/updateDevice", (req, res) => {
 // ENTITIES (generic CRUD)
 // ============================================================
 const entityHandlers = {
+  // Users are read-only through the generic entity API; manage them via /users (admin only).
   User: {
     list: () => db.users.map(sanitizeUser),
     get: (id) => sanitizeUser(db.users.find(u => u.id === id)),
-    create: (data) => {
-      const e = { id: "user-" + Date.now(), ...data, created_date: new Date().toISOString() };
-      db.users.push(e);
-      return sanitizeUser(e);
-    },
-    update: (id, data) => {
-      const e = db.users.find(u => u.id === id);
-      if (e) Object.assign(e, data);
-      return sanitizeUser(e);
-    },
-    delete: (id) => { db.users = db.users.filter(u => u.id !== id); return { success: true }; },
+    create: () => { throw Object.assign(new Error("Use Settings → Users to manage accounts"), { status: 403 }); },
+    update: () => { throw Object.assign(new Error("Use Settings → Users to manage accounts"), { status: 403 }); },
+    delete: () => { throw Object.assign(new Error("Use Settings → Users to manage accounts"), { status: 403 }); },
   },
   DeviceGroup: {
     list: () => db.deviceGroups,
@@ -3358,7 +3318,7 @@ app.all("/api/apps/:appId/entities/:entityName/:id?", (req, res) => {
     if (MUTATE_METHODS.has(method)) queueSave(db);
     res.json(result);
   } catch (err) {
-    res.status(500).json({ message: err.message, code: "server_error" });
+    res.status(err.status || 500).json({ message: err.message, code: "server_error" });
   }
 });
 
@@ -3506,6 +3466,44 @@ app.post("/api/apps/:appId/functions/importVesselSpreadsheet", async (req, res) 
 
     const result = await commitVesselImport(deps, payload, options);
 
+    // Collapse any leftover port-suffixed panel chassis names (MEC552-R2-PP5-1 → MEC552-R2-PP5)
+    // left behind by older imports when this run did not use replace:true.
+    try {
+      const { normalizePatchPanelId, isCanonicalPatchPanelName } = await import(
+        "../src/lib/spreadsheet/normalize.js"
+      );
+      const removed = [];
+      db.equipment = db.equipment.filter((eq) => {
+        if (eq.equipment_subtype !== "patch_panel") return true;
+        const name = String(eq.name || "").trim();
+        if (isCanonicalPatchPanelName(name)) return true;
+        const portGuess = name.match(/-(\d+)$/)?.[1] || "";
+        const parent = normalizePatchPanelId(name, portGuess);
+        if (parent && parent !== name && isCanonicalPatchPanelName(parent)) {
+          removed.push(name);
+          return false;
+        }
+        return true;
+      });
+      for (const cable of db.cables) {
+        if (!cable.patch_panel) continue;
+        const fixed = normalizePatchPanelId(cable.patch_panel, cable.port);
+        if (fixed && fixed !== cable.patch_panel) {
+          cable.patch_panel = fixed;
+          if (cable.from_equipment && cable.port) {
+            cable.from_equipment = `${fixed} P${cable.port}`;
+          }
+        }
+      }
+      if (removed.length) {
+        console.log(
+          `[importVesselSpreadsheet] pruned ${removed.length} non-canonical patch panel records`
+        );
+      }
+    } catch (cleanupErr) {
+      console.warn("[importVesselSpreadsheet] panel cleanup skipped:", cleanupErr.message);
+    }
+
     let credentialsImported = 0;
     if (payload.credentials?.length) {
       const {
@@ -3536,7 +3534,7 @@ app.post(
     if (!req.file) {
       return res.status(400).json({ message: "No file uploaded" });
     }
-    const file_url = `http://localhost:${PORT}/uploads/${req.file.filename}`;
+    const file_url = `${buildPublicOrigin(req, PORT)}/uploads/${req.file.filename}`;
     res.json({ file_url });
   }
 );
@@ -3637,35 +3635,18 @@ app.post("/api/apps/:appId/analytics/track/batch", (req, res) => res.json({}));
 // ============================================================
 // SOCKET.IO (stub)
 // ============================================================
-app.get("/ws-user-apps/socket.io/", (req, res) => res.json({}));
 
-// ============================================================
-// OAUTH REDIRECTS (local dev stubs)
-// ============================================================
-function safeRedirectUrl(url) {
-  if (!url) return null;
-  try {
-    const parsed = new URL(url);
-    if (["localhost", "127.0.0.1", "0.0.0.0", "::1"].includes(parsed.hostname) || parsed.hostname.endsWith(".local")) {
-      return url;
-    }
-  } catch { /* invalid URL */ }
-  return null;
-}
-
-app.get("/api/apps/auth/login", (req, res) => {
-  const fromUrl = safeRedirectUrl(req.query.from_url) || "http://localhost:5174";
-  res.redirect(`${fromUrl}?access_token=mock-oauth-token-${Date.now()}`);
-});
-
-app.get("/api/apps/auth/logout", (req, res) => {
-  const fromUrl = safeRedirectUrl(req.query.from_url) || "http://localhost:5174/login";
-  res.redirect(`${fromUrl}`);
-});
-
-app.get("/api/apps/auth/:provider/login", (req, res) => {
-  const fromUrl = safeRedirectUrl(req.query.from_url) || "http://localhost:5174";
-  res.redirect(`${fromUrl}?access_token=mock-oauth-token-${Date.now()}`);
+// LAN addresses this server answers on (any routed VLAN may connect).
+app.get("/api/apps/:appId/lan", (_req, res) => {
+  const addresses = listLanIPv4Addresses();
+  const suffix = PORT === 80 ? "" : `:${PORT}`;
+  res.json({
+    host: config.host,
+    port: PORT,
+    addresses,
+    urls: [`http://127.0.0.1${suffix}`, ...addresses.map((row) => `http://${row.address}${suffix}`)],
+    access: "Any VLAN that can route to one of these addresses may open WaveGuard. Source VLAN is not filtered.",
+  });
 });
 
 // ============================================================
@@ -3677,25 +3658,17 @@ function collectBackupSnapshot() {
   return {
     systemSettings: settings,
     users,
+    // Operational data — required so patch panel / cable edits survive restore.
+    cables: Array.isArray(db.cables) ? db.cables : [],
+    equipment: Array.isArray(db.equipment) ? db.equipment : [],
+    actionLogs: Array.isArray(db.actionLogs) ? db.actionLogs : [],
+    rackLayouts: Array.isArray(db.rackLayouts) ? db.rackLayouts : [],
     exportedAt: new Date().toISOString(),
   };
 }
 
-/** Resolve user from session token; aligns with GET /entities/User/me mock behaviour. */
-function getRequestUser(req) {
-  const token = req.headers.authorization?.replace(/^Bearer\s+/i, "").trim();
-  if (token === "mock-dev-token") {
-    return db.users.find((u) => u.role === "admin") ?? db.users[0];
-  }
-  const userId = token ? db.sessions[token] : null;
-  if (userId) {
-    return db.users.find((u) => u.id === userId) ?? null;
-  }
-  return db.users.find((u) => u.role === "admin") ?? db.users[0];
-}
-
 function getAdminUserFromRequest(req) {
-  const user = getRequestUser(req);
+  const user = req.user || auth.userFromRequest(req);
   return user?.role === "admin" ? user : null;
 }
 
@@ -3710,6 +3683,7 @@ function handlePlatformReset(req, res) {
     });
   }
   applyFactoryResetToDb(db);
+  standalone?.reload();
   console.log("[platform] Factory reset applied — operational data cleared");
   res.json({
     success: true,
@@ -3744,10 +3718,14 @@ app.post("/api/apps/:appId/backups", (req, res) => {
     snapshot,
   };
   db.backups.unshift(backup);
+  // Keep the newest 40 backups so patch-panel autosaves cannot grow forever.
+  if (db.backups.length > 40) db.backups = db.backups.slice(0, 40);
+  queueSave(db);
   res.json({ backup });
 });
 
 app.post("/api/apps/:appId/backups/:id/restore", (req, res) => {
+  if (!getAdminUserFromRequest(req)) return res.status(403).json({ message: "Administrator access required" });
   const backup = db.backups.find((b) => b.id === req.params.id);
   if (!backup) return res.status(404).json({ message: "Backup not found" });
   const snap = backup.snapshot;
@@ -3758,7 +3736,12 @@ app.post("/api/apps/:appId/backups/:id/restore", (req, res) => {
       else db.systemSettings.push({ id: "setting-" + Date.now(), ...s });
     });
   }
-  res.json({ success: true, message: "Configuration restored" });
+  if (Array.isArray(snap?.cables)) db.cables = snap.cables;
+  if (Array.isArray(snap?.equipment)) db.equipment = snap.equipment;
+  if (Array.isArray(snap?.actionLogs)) db.actionLogs = snap.actionLogs;
+  if (Array.isArray(snap?.rackLayouts)) db.rackLayouts = snap.rackLayouts;
+  queueSave(db);
+  res.json({ success: true, message: "Configuration and cable data restored" });
 });
 
 app.post("/api/apps/:appId/integrations/test", async (req, res) => {
@@ -3802,48 +3785,7 @@ app.post("/api/apps/:appId/documentation/reindex", (req, res) => {
   });
 });
 
-app.get("/api/apps/:appId/users", (req, res) => {
-  res.json({ users: db.users.map(sanitizeUser) });
-});
-
-app.post("/api/apps/:appId/users", (req, res) => {
-  const { username, password, role } = req.body;
-  if (!username || !password) {
-    return res.status(400).json({ message: "Username and password required" });
-  }
-  if (db.users.some((u) => u.username?.toLowerCase() === username.toLowerCase())) {
-    return res.status(400).json({ message: "Username already exists" });
-  }
-  const user = {
-    id: "user-" + Date.now(),
-    username,
-    email: `${username}@local`,
-    name: username,
-    full_name: username,
-    role: role || "user",
-    password,
-    created_date: new Date().toISOString(),
-  };
-  db.users.push(user);
-  res.json({ user: sanitizeUser(user) });
-});
-
-app.put("/api/apps/:appId/users/:id", (req, res) => {
-  const user = db.users.find((u) => u.id === req.params.id);
-  if (!user) return res.status(404).json({ message: "User not found" });
-  const { role, password } = req.body;
-  if (role) user.role = role;
-  if (password) user.password = password;
-  res.json({ user: sanitizeUser(user) });
-});
-
-app.delete("/api/apps/:appId/users/:id", (req, res) => {
-  if (req.params.id === "user-admin") {
-    return res.status(400).json({ message: "Cannot delete default admin" });
-  }
-  db.users = db.users.filter((u) => u.id !== req.params.id);
-  res.json({ success: true });
-});
+// User management routes now live in lib/auth.js
 
 // ---- Integration Database API ----
 seedTypes();
@@ -3938,19 +3880,22 @@ setInterval(() => {
   });
 }, CISCO_BACKGROUND_POLL_INTERVAL_MS);
 
-const DEFAULT_POLL_INTERVAL_MS = 30_000;
+// Check every 10 s which switches are due; each switch is polled every 15 s by default.
+const DEFAULT_POLL_INTERVAL_MS = 10_000;
+let bgPollRunning = false;
 
 async function pollAllSwitchProfiles() {
+  if (bgPollRunning) return;
+  bgPollRunning = true;
   try {
     const state = getSnmpSwitchesState();
     const enabled = state.profiles.filter((p) => p.enabled !== false);
     for (const profile of enabled) {
       try {
-        const interval = (profile.pollIntervalSec || 30) * 1000;
+        const interval = (profile.pollIntervalSec || 15) * 1000;
         const now = Date.now();
         const last = profile.lastPollAt ? new Date(profile.lastPollAt).getTime() : 0;
         if (now - last < interval) continue;
-        console.log(`[bgPoll] polling ${profile.equipmentId}...`);
         const { profile: updated } = await pollProfileAndSave(profile);
         const idx = state.profiles.findIndex((p) => p.id === updated.id);
         if (idx >= 0) state.profiles[idx] = updated;
@@ -3961,6 +3906,8 @@ async function pollAllSwitchProfiles() {
     saveSnmpSwitchesState(state);
   } catch (err) {
     console.error("[bgPoll] main loop failed:", err?.message || err);
+  } finally {
+    bgPollRunning = false;
   }
 }
 
@@ -3999,16 +3946,147 @@ app.use(`/api/apps/${APP_ID}/audio`, createAudioRouter(db, broadcast));
 app.use("/api/hvac", createHVACRouter());
 app.use("/cws/api", createCrestronGatewayRouter());
 
-app.listen(PORT, () => {
-  console.log(`[mock-base44] Server running at http://localhost:${PORT}`);
-  console.log(`[mock-base44] App ID: ${APP_ID}`);
-  console.log(`[mock-base44] Endpoints ready:`);
-  console.log(`  - Auth: /api/apps/${APP_ID}/auth/*`);
-  console.log(`  - Functions: /api/apps/${APP_ID}/functions/*`);
-  console.log(`  - Entities: /api/apps/${APP_ID}/entities/*`);
-  console.log(`  - Platform reset: POST /api/apps/${APP_ID}/platform/reset`);
-  console.log(`  - Integrations: /api/apps/${APP_ID}/integration-endpoints/Core/*`);
-  console.log(`  - Network scanner: ${USE_MOCK_SCAN ? "MOCK (demo devices only)" : "LIVE (ping/arp/full on this host)"}`);
-  console.log(`  - Scanner health: GET /api/apps/${APP_ID}/scanner/health`);
-  console.log(`  - AI Assistant: POST /chat (offline agent + optional Ollama/OpenAI)`);
+// ---- Standalone features (monitors, alerts, network tools, host health, config backups) ----
+// ---- Switches and wireless controllers live in one list ----
+// A Cisco switch or WLC added with its login also becomes an Equipment row and
+// (for switches) a Core Network profile, so it shows up everywhere at once.
+function reconcileNetworkDevices() {
+  let changed = false;
+  const now = new Date().toISOString();
+  const ensureEquipment = (host, fields) => {
+    let eq = db.equipment.find((e) => String(e.ip || "").trim() === host);
+    if (!eq) {
+      eq = { id: `dev-${crypto.randomUUID()}`, ip: host, status: "unknown", created_date: now, updated_date: now, inventoryOnly: false, waveguardClassification: "monitored", ...fields };
+      db.equipment.push(eq);
+      changed = true;
+    } else if (eq.category !== "Network" && fields.category === "Network") {
+      eq.category = "Network";
+      changed = true;
+    }
+    return eq;
+  };
+
+  const switchesRow = db.systemSettings.find((s) => s.key === NETWORK_CISCO_SWITCHES_KEY);
+  const ciscoSwitches = getStoredCiscoSwitches().switches.filter((sw) => sw.host);
+  const fleet = getSnmpSwitchesState();
+  let fleetChanged = false;
+  for (const sw of ciscoSwitches) {
+    const sys = sw.system || {};
+    const eq = ensureEquipment(sw.host, {
+      name: sw.label || sys.hostname || `Cisco switch ${sw.host}`,
+      make: "Cisco",
+      vendor: "Cisco",
+      model: sys.model || "Cisco switch",
+      category: "Network",
+      notes: "Added from Core Network → Switches",
+    });
+    // A row created from the IP alone gets the switch's real name and model once known.
+    const hostname = sw.label || sys.hostname;
+    if (hostname && (eq.name === sw.host || /^Cisco switch /.test(eq.name || "")) && eq.name !== hostname) {
+      eq.name = hostname;
+      changed = true;
+    }
+    if (sys.model && (!eq.model || /^(unknown|cisco switch)$/i.test(eq.model))) {
+      eq.model = sys.model;
+      eq.make = eq.make || "Cisco";
+      changed = true;
+    }
+    if (sw.equipmentId !== eq.id && switchesRow) {
+      const raw = typeof switchesRow.value === "string" ? JSON.parse(switchesRow.value) : switchesRow.value;
+      const stored = raw?.switches?.find((x) => x.id === sw.id);
+      if (stored) {
+        stored.equipmentId = eq.id;
+        if (typeof switchesRow.value === "string") switchesRow.value = JSON.stringify(raw);
+        changed = true;
+      }
+    }
+    if (!fleet.profiles.some((p) => p.equipmentId === eq.id)) {
+      fleet.profiles.push(normalizeSnmpSwitchProfile({
+        id: profileIdForEquipment(eq.id),
+        equipmentId: eq.id,
+        location: eq.location || "",
+        ...buildDefaultProfileFields({ ...eq, make: "Cisco" }),
+        deviceRole: "switch",
+        integrationVendor: "cisco",
+        pollMethod: "cisco_ssh",
+        enabled: true,
+      }));
+      fleetChanged = true;
+    }
+  }
+  if (fleetChanged) {
+    saveSnmpSwitchesState(fleet);
+    changed = true;
+  }
+
+  for (const wlc of getStoredCiscoWlcControllers().controllers.filter((c) => c.host)) {
+    ensureEquipment(wlc.host, {
+      name: wlc.label || wlc.controller?.name || `Wireless controller ${wlc.host}`,
+      make: "Cisco",
+      vendor: "Cisco",
+      model: wlc.controller?.model || "Catalyst 9800 WLC",
+      category: "Network",
+      notes: "Added from Core Network → Wireless controllers",
+    });
+  }
+
+  if (changed) queueSave(db);
+  return changed;
+}
+reconcileNetworkDevices();
+app.post("/api/apps/:appId/functions/syncNetworkDevices", (_req, res) => {
+  try {
+    const changed = reconcileNetworkDevices();
+    res.json({ success: true, changed, profiles: getSnmpSwitchesState().profiles.length });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
 });
+setInterval(() => {
+  try {
+    if (reconcileNetworkDevices()) broadcast("data-changed", { reason: "network-devices" });
+  } catch (err) {
+    console.warn("[waveguard] Switch/WLC sync failed:", err.message);
+  }
+}, 30_000).unref();
+
+standalone = registerStandaloneFeatures(app, {
+  db,
+  auth,
+  queueSave,
+  broadcast,
+  getCiscoSwitchClient,
+  getSettingValue: (key) => db.systemSettings.find((s) => s.key === key)?.value,
+  // Latest snapshot of every enabled Cisco switch (polls if none cached yet) for AV Flow.
+  getCiscoTargets: async () => {
+    const targets = getStoredCiscoSwitches().switches.filter((s) => s.enabled && s.host);
+    return Promise.all(targets.map(async (sw) => {
+      const client = getCiscoSwitchClient(sw);
+      let snapshot = client?.lastSnapshot || null;
+      if (!snapshot?.multicast && client) {
+        snapshot = await client.pollAll({ snmpCommunity: sw.snmpCommunity, snmpVersion: sw.snmpVersion }).catch(() => snapshot);
+      }
+      return { host: sw.host, name: sw.label || snapshot?.system?.hostname || sw.host, snapshot: snapshot || {} };
+    }));
+  },
+});
+
+// ---- Built front end (single-process standalone mode) ----
+serveFrontend(app);
+
+const server = app.listen(PORT, config.host, () => {
+  console.log(`[waveguard] v${config.version} listening on http://${config.host}:${PORT}`);
+  console.log(`[waveguard] Data directory: ${config.dataDir}`);
+  console.log(`[waveguard] Network scanner: ${USE_MOCK_SCAN ? "MOCK (demo devices only)" : "LIVE (ping/arp/snmp on this host)"}`);
+  if (config.authDisabled) console.warn("[waveguard] WARNING: WAVEGUARD_AUTH_DISABLED=true — the API is open to anyone on the network");
+});
+
+function shutdown(signal) {
+  console.log(`[waveguard] ${signal} received — saving data and shutting down`);
+  try { flushSave(db); } catch (err) { console.error("[waveguard] Final save failed:", err.message); }
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 5000).unref();
+}
+process.on("SIGTERM", () => shutdown("SIGTERM"));
+process.on("SIGINT", () => shutdown("SIGINT"));
+
