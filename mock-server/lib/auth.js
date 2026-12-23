@@ -141,6 +141,12 @@ export function createAuth(db, { onChange } = {}) {
     if (config.authDisabled) return db.users.find((u) => u.role === "admin") || null;
     const token = tokenFromRequest(req);
     if (!token) return null;
+    const internal = process.env.WAVEGUARD_INTERNAL_TOKEN;
+    const loopback = /^(127\.0\.0\.1|::1|::ffff:127\.0\.0\.1)$/.test(req.socket?.remoteAddress || "");
+    if (internal && loopback && token.length === internal.length &&
+      crypto.timingSafeEqual(Buffer.from(token), Buffer.from(internal))) {
+      return { id: "assistant", username: "assistant", role: "technician", name: "AI assistant" };
+    }
     if (config.apiToken && token.length === config.apiToken.length &&
       crypto.timingSafeEqual(Buffer.from(token), Buffer.from(config.apiToken))) {
       return { id: "api-token", username: "api", role: "admin", name: "API token" };

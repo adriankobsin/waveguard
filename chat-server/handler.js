@@ -2,7 +2,9 @@ import { waveguardTools } from "./tools/waveguard-tools.js";
 import { webTools } from "./tools/web-tools.js";
 import { runOfflineAgent } from "./offline-agent.js";
 
-const MOCK_SERVER = process.env.WAVEGUARD_API_URL || "http://localhost:3002";
+const apiBase = () => process.env.WAVEGUARD_API_URL || "http://localhost:3002";
+const authHeaders = () =>
+  process.env.WAVEGUARD_INTERNAL_TOKEN ? { Authorization: `Bearer ${process.env.WAVEGUARD_INTERNAL_TOKEN}` } : {};
 const APP_ID = process.env.WAVEGUARD_APP_ID || "mock-app";
 
 const allTools = { ...waveguardTools, ...webTools };
@@ -11,7 +13,8 @@ async function resolveApiKey() {
   if (process.env.OPENAI_API_KEY) return process.env.OPENAI_API_KEY;
   try {
     const res = await fetch(
-      `${MOCK_SERVER}/api/apps/${APP_ID}/entities/SystemSettings?q=${encodeURIComponent(JSON.stringify({ key: "ai" }))}`
+      `${apiBase()}/api/apps/${APP_ID}/entities/SystemSettings?q=${encodeURIComponent(JSON.stringify({ key: "ai" }))}`,
+      { headers: authHeaders() }
     );
     if (res.ok) {
       const records = await res.json();
@@ -100,19 +103,45 @@ async function callOpenAI(messages, apiKey) {
   return "I had trouble processing that request. Please try again.";
 }
 
-async function prefetchWaveGuardContext() {
+async function prefetchWaveGuardContext(question = "") {
+  // A small local model has a short memory, so send compact facts, not raw JSON.
   const ctx = [];
   try {
-    const [equipment, diagnoses, events] = await Promise.all([
-      allTools.list_equipment(),
-      allTools.get_diagnoses(),
-      allTools.get_events(),
-    ]);
-    ctx.push(`Equipment (${equipment.length} devices):\n${JSON.stringify(equipment, null, 2).slice(0, 2500)}`);
-    ctx.push(`Diagnoses:\n${JSON.stringify(diagnoses, null, 2).slice(0, 1000)}`);
-    ctx.push(`Recent events:\n${JSON.stringify(events.slice(0, 10), null, 2).slice(0, 1000)}`);
+    const summary = await allTools.get_network_summary();
+    const m = summary.monitors || {};
+    ctx.push(`Ping checks: ${m.up} of ${m.total} devices answering, ${m.down} not answering.`);
+    if (summary.downBySubnet?.length) {
+      ctx.push(`Not answering by network: ${summary.downBySubnet.map((r) => `${r.subnet} ${r.down}/${r.total}`).join(", ")}.`);
+    }
+    if (summary.longestDown?.length) {
+      ctx.push(`Longest down: ${summary.longestDown.map((d) => `${d.name} (${d.target}) since ${String(d.since || "").slice(0, 10)}`).join("; ")}.`);
+    }
+    if (summary.wan) ctx.push(`Internet: ${summary.wan.status}, latency ${summary.wan.lastMs ?? "?"} ms (ping ${summary.wan.target}).`);
+    ctx.push(`Last 24 h: ${summary.last24h?.wentDown ?? 0} drops, ${summary.last24h?.cameBack ?? 0} recoveries.`);
   } catch {
-    ctx.push("(Live data unavailable)");
+    ctx.push("(Live monitoring summary unavailable)");
+  }
+  try {
+    const equipment = await allTools.list_equipment();
+    const withIp = equipment.filter((e) => e.ip);
+    // This CPU reads about 20 tokens a second, so only send the devices the
+    // question is about (by name, IP or room), or the network kit if none match.
+    const STOP = new Set(["the", "and", "what", "which", "its", "are", "is", "how", "many", "now", "right", "with", "for", "this", "that", "online", "offline", "device", "devices", "show", "list", "network", "switch", "status"]);
+    const words = (String(question).toLowerCase().match(/[a-z0-9][a-z0-9.\-]{2,}/g) || []).filter((w) => !STOP.has(w));
+    const matches = withIp
+      .map((e) => {
+        const hay = `${e.name} ${e.ip} ${e.location || ""}`.toLowerCase();
+        // Longer, more specific words (a name or IP) count for more than short ones.
+        return { e, score: words.reduce((n, w) => n + (hay.includes(w) ? w.length : 0), 0) };
+      })
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .map((x) => x.e);
+    const chosen = (matches.length ? matches : withIp.filter((e) => /network/i.test(e.category || ""))).slice(0, 25);
+    const lines = chosen.map((e) => `${e.name} | ${e.ip} | ${e.category || "-"} | ${e.status || "unknown"} | ${e.location || "-"}`);
+    ctx.push(`${withIp.length} of ${equipment.length} inventory items have an IP. Relevant devices (name | ip | category | status | location):\n${lines.join("\n")}`);
+  } catch {
+    ctx.push("(Equipment list unavailable)");
   }
   return ctx.join("\n\n");
 }
@@ -127,7 +156,7 @@ async function ollamaReachable(ollamaHost) {
 }
 
 async function callOllama(messages, ollamaHost) {
-  const liveContext = await prefetchWaveGuardContext();
+  const liveContext = await prefetchWaveGuardContext(messages.filter((m) => m.role === "user").pop()?.content || "");
   const ollamaMessages = [
     { role: "system", content: `${SYSTEM_PROMPT}\n\n## Current WaveGuard Data\n\n${liveContext}` },
     ...messages.filter((m) => m.role !== "system"),
@@ -140,7 +169,13 @@ async function callOllama(messages, ollamaHost) {
     res = await fetch(`${ollamaHost}/api/chat`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model: process.env.OLLAMA_MODEL || "llama3.2", messages: ollamaMessages, stream: false }),
+      body: JSON.stringify({
+        model: process.env.OLLAMA_MODEL || "llama3.2",
+        messages: ollamaMessages,
+        stream: false,
+        // A 4k window fits the system prompt plus the filtered vessel data.
+        options: { num_ctx: 4096 },
+      }),
       signal: controller.signal,
     });
   } catch (err) {
@@ -170,8 +205,17 @@ export async function getChatHealth() {
   } catch {
     platform = false;
   }
+  let models = [];
+  try {
+    const tags = await fetch(`${ollamaHost}/api/tags`, { signal: AbortSignal.timeout(3000) }).then((r) => r.json());
+    models = (tags.models || []).map((m) => m.name);
+  } catch {
+    models = [];
+  }
   return {
     status: "ok",
+    ollamaModel: process.env.OLLAMA_MODEL || "llama3.2",
+    ollamaModels: models,
     openai: !!apiKey,
     ollama,
     offlineAgent: platform,

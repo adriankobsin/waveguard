@@ -5,6 +5,7 @@
  * Debian install these live in /etc/waveguard/waveguard.env (see deploy/).
  */
 import path from "path";
+import crypto from "crypto";
 import fs from "fs";
 import { fileURLToPath } from "url";
 
@@ -74,3 +75,9 @@ function readVersion() {
 fs.mkdirSync(config.uploadsDir, { recursive: true });
 fs.mkdirSync(config.capturesDir, { recursive: true });
 fs.mkdirSync(config.configBackupsDir, { recursive: true });
+
+// The AI assistant (chat-server) runs inside this process and reads vessel data
+// through the same HTTP API as the browser. Point it at this server and give it
+// a per-start token that auth only accepts from the loopback address.
+if (!process.env.WAVEGUARD_INTERNAL_TOKEN) process.env.WAVEGUARD_INTERNAL_TOKEN = crypto.randomBytes(32).toString("hex");
+if (!process.env.WAVEGUARD_API_URL) process.env.WAVEGUARD_API_URL = `http://127.0.0.1:${config.port}`;
