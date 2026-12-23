@@ -115,6 +115,9 @@ export class CiscoSshClient extends EventEmitter {
 
       const onError = (err) => {
         this._connected = false;
+        if (/All configured authentication methods failed/i.test(err?.message || "")) {
+          err.message = "The switch refused the username or password. Check the SSH user and password, and that this user is allowed to log in over SSH (line vty: login local / transport input ssh).";
+        }
         try {
           client.end();
         } catch {
@@ -130,6 +133,10 @@ export class CiscoSshClient extends EventEmitter {
       };
 
       client.on("error", onError);
+      // Many Catalyst / CBS switches only offer keyboard-interactive: answer every prompt with the password.
+      client.on("keyboard-interactive", (_name, _instructions, _lang, prompts, finish) => {
+        finish(prompts.map(() => this.password));
+      });
       client.on("close", onClose);
       client.on("ready", () => {
         log(`${this.key} authenticated`);
@@ -142,7 +149,7 @@ export class CiscoSshClient extends EventEmitter {
             this._shell = null;
           });
           // Drain banner / login prompt, then disable paging.
-          this._readUntilPrompt(stream, 4000)
+          this._loginInShell(stream)
             .then(async (banner) => {
               this._prompt = detectPrompt(banner);
               await this._prepareSession();
@@ -159,6 +166,10 @@ export class CiscoSshClient extends EventEmitter {
           port: this.port,
           username: this.username,
           password: this.password,
+          tryKeyboard: true,
+          // password → keyboard-interactive → none (SMB switches with password-auth off
+          // accept "none" and then ask for User Name / Password inside the shell).
+          authHandler: ["password", "keyboard-interactive", "none"],
           readyTimeout: DEFAULT_CONNECT_TIMEOUT_MS,
           // SMB switches use legacy KEX/cipher algorithms — be permissive.
           algorithms: {
@@ -338,12 +349,35 @@ export class CiscoSshClient extends EventEmitter {
     });
   }
 
+  /**
+   * Read the banner; if the switch asks for credentials inside the shell
+   * (CBS / Catalyst 1300 with "ip ssh password-auth" off), answer them.
+   */
+  async _loginInShell(stream) {
+    let banner = await this._readUntilPrompt(stream, 6000);
+    for (let i = 0; i < 4; i++) {
+      if (LOGIN_USER_RE.test(banner)) {
+        stream.write(`${this.username}\r\n`);
+      } else if (LOGIN_PASS_RE.test(banner)) {
+        stream.write(`${this.password}\r\n`);
+      } else {
+        break;
+      }
+      banner = await this._readUntilPrompt(stream, 6000);
+      if (/(denied|fail|invalid|incorrect)/i.test(banner) && (LOGIN_USER_RE.test(banner) || LOGIN_PASS_RE.test(banner))) {
+        throw new Error("The switch refused the username or password.");
+      }
+    }
+    if (!/[>#]\s*$/.test(banner)) throw new Error("Logged in, but the switch never showed a command prompt.");
+    return banner;
+  }
+
   _readUntilPrompt(stream, timeoutMs) {
     return new Promise((resolve) => {
       let buf = "";
       const onData = (chunk) => {
         buf += chunk.toString("utf8");
-        if (/[>#]\s*$/.test(buf)) finish(buf);
+        if (/[>#]\s*$/.test(buf) || LOGIN_USER_RE.test(buf) || LOGIN_PASS_RE.test(buf)) finish(buf);
       };
       const finish = (value) => {
         try { stream.off("data", onData); } catch { /* */ }
@@ -570,6 +604,9 @@ export class CiscoSshClient extends EventEmitter {
 }
 
 // ── Prompt + buffer helpers ─────────────────────────────────────────────
+
+const LOGIN_USER_RE = /(User\s*Name|Username|login)\s*:\s*$/i;
+const LOGIN_PASS_RE = /Password\s*:\s*$/i;
 
 function detectPrompt(banner) {
   // SMB OS prompt is typically "<hostname>#" or "<hostname>(config)#".
