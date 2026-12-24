@@ -204,6 +204,67 @@ export function extractCredentialsFromSheetRows(sheetName, rows) {
   return found;
 }
 
+export const WIFI_NAME_HEADING = /^(ssid|wlan|wi-?fi|wlan name|network name|wi-?fi name)s?$/i;
+export const WIFI_PASSWORD_HEADING = /^(password|passphrase|psk|pre-?shared key|wpa[23]? key|wi-?fi password)s?$/i;
+export const WIFI_VLAN_HEADING = /^vlan( id)?$/i;
+
+/** Stand-in name for a network whose SSID is not in the sheet. */
+export const wifiVlanName = (vlan) => `Wi-Fi VLAN ${String(vlan).replace(/^vlan\s*/i, "")}`;
+
+/**
+ * Wi-Fi networks listed in a small table inside a sheet: a heading row with a
+ * password column and a network name or VLAN column, but no username column.
+ * `rowIndexes` are the rows the table takes up, so the equipment parser can
+ * skip them; read as devices, they would show passwords in the equipment list.
+ */
+export function extractWifiNetworks(sheetName, rows) {
+  const none = { credentials: [], rowIndexes: new Set() };
+  const cells = (row) => (row || []).map(cellStr);
+  const h = (rows || []).findIndex((row) => {
+    const c = cells(row);
+    return (
+      c.some((v) => WIFI_PASSWORD_HEADING.test(v)) &&
+      c.some((v) => WIFI_NAME_HEADING.test(v) || WIFI_VLAN_HEADING.test(v)) &&
+      !c.some((v) => USERNAME_HEADERS.has(normalizeHeader(v)) || HOST_HEADERS.has(normalizeHeader(v)))
+    );
+  });
+  if (h < 0) return none;
+
+  const headings = cells(rows[h]);
+  const passwordCol = headings.findIndex((v) => WIFI_PASSWORD_HEADING.test(v));
+  const nameCol = headings.findIndex((v) => WIFI_NAME_HEADING.test(v));
+  const vlanCol = headings.findIndex((v) => WIFI_VLAN_HEADING.test(v));
+  const rowIndexes = new Set([h]);
+  // The table's title, such as "SSIDs", sits on the row above.
+  if (cells(rows[h - 1]).some((v) => WIFI_NAME_HEADING.test(v))) rowIndexes.add(h - 1);
+
+  const credentials = [];
+  for (let r = h + 1; r < rows.length; r++) {
+    const row = cells(rows[r]);
+    if (isEmptyRow(row)) continue;
+    // Another table starts here.
+    if (row.some((v) => NAME_HEADERS.has(v.toLowerCase()) || HOST_HEADERS.has(v.toLowerCase()))) break;
+    rowIndexes.add(r);
+    const password = pickCell(row, passwordCol);
+    if (!password) continue;
+    const vlan = pickCell(row, vlanCol);
+    credentials.push({
+      label: pickCell(row, nameCol) || (vlan ? wifiVlanName(vlan) : `Wi-Fi ${sheetName} row ${r + 1}`),
+      platform: "wifi",
+      host: "",
+      loginUrl: "",
+      username: "",
+      password,
+      notes: row
+        .map((v, i) => (v && i !== passwordCol && i !== nameCol ? `${headings[i] || "Other"}: ${v}` : ""))
+        .filter(Boolean)
+        .join(" · "),
+      importSource: { sheet: sheetName, row: r + 1, headerRow: h + 1, source: "spreadsheet" },
+    });
+  }
+  return { credentials, rowIndexes };
+}
+
 export function dedupeExtractedCredentials(credentials) {
   const byKey = new Map();
   for (const cred of credentials || []) {
@@ -211,6 +272,11 @@ export function dedupeExtractedCredentials(credentials) {
     const user = (cred.username || "").trim().toLowerCase();
     const platform = cred.platform || "web";
     const name = (cred.equipmentName || cred.label || "").trim().toLowerCase();
+    if (platform === "wifi") {
+      // Two networks can share a name; only an identical row is a duplicate.
+      byKey.set(`wifi|${name}|${cred.password}`, cred);
+      continue;
+    }
     const key = host ? `${platform}|${host}|${user}` : `${platform}|${name}|${user}`;
     byKey.set(key, { ...byKey.get(key), ...cred });
   }

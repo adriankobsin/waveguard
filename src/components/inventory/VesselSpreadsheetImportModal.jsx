@@ -145,8 +145,8 @@ export default function VesselSpreadsheetImportModal({ isOpen, onClose, onComple
           <DialogDescription>
             Upload the same vessel workbook used for cable schedules (.xlsx / .csv). Every sheet is
             scanned automatically — Device List, Patch Panels, switches, appliances, racks, and IP
-            Scheme map into Equipment, cables, and schedules. Credential columns go to Settings →
-            Login credentials.
+            Scheme map into Equipment, cables, and schedules. Logins and Wi-Fi passwords go to
+            Accounts &amp; Passwords.
           </DialogDescription>
         </DialogHeader>
 

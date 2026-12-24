@@ -16,8 +16,7 @@ import {
 import { toast } from "sonner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { listEquipment, updateEquipment } from "@/api/equipmentApi";
-import { listCredentials, saveCredentials } from "@/api/credentialsApi";
-import { upsertEquipmentCredential } from "@/lib/credentials/credentialsVault";
+import { saveDeviceLogin } from "@/api/accountsApi";
 import { getEquipmentIp } from "@/lib/snmp/snmpSwitchProfiles";
 import {
   listManagedSwitches,
@@ -809,22 +808,16 @@ export default function SnmpPage() {
             }
             let profileToSave = draft;
             if (draft.browserLogin && (draft.browserLogin.username || draft.browserLogin.password)) {
-              const creds = await listCredentials();
-              const platform = draft.integrationVendor === "peplink" ? "peplink" : "web";
-              const { credentials, credentialId } = upsertEquipmentCredential(
-                creds,
-                draft.equipmentId,
-                {
-                  platform,
-                  loginUrl: draft.browserLogin.loginUrl,
-                  username: draft.browserLogin.username,
-                  password: draft.browserLogin.password,
-                  host: equipmentPatch?.ip || getEquipmentIp(eq),
-                  label: `${equipmentPatch?.name || eq?.name || "Device"} — browser`,
-                },
-                `${equipmentPatch?.name || eq?.name} login`
-              );
-              await saveCredentials(credentials);
+              const { credentialId } = await saveDeviceLogin({
+                equipmentId: draft.equipmentId,
+                platform: draft.integrationVendor === "peplink" ? "peplink" : "web",
+                loginUrl: draft.browserLogin.loginUrl,
+                username: draft.browserLogin.username,
+                password: draft.browserLogin.password,
+                passwordChanged: draft.browserLogin.password !== editProfile.browserLogin?.password,
+                host: equipmentPatch?.ip || getEquipmentIp(eq),
+                label: `${equipmentPatch?.name || eq?.name || "Device"} login`,
+              });
               profileToSave = {
                 ...draft,
                 browserLogin: { ...draft.browserLogin, credentialId },

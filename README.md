@@ -55,6 +55,7 @@ The installer sets up Node.js, the network tools (nmap, arp-scan, tshark, lldpd,
 | **Maintenance** | Scheduled task management with priority levels, status tracking, due-date alerts |
 | **Equipment** | Equipment database with grid / list views, vessel spreadsheet import (Albatros-style multi-sheet `.xlsx`), bulk edit / delete |
 | **Cables** | Full lifecycle tracking of physical cables — bulk select, bulk edit / delete, CSV / Excel import |
+| **Accounts & Passwords** | Administrators only: Wi-Fi passwords, device logins and online accounts. Passwords are encrypted on disk, shown one at a time, and every view, copy and change is logged |
 | **Documents** | Technical document management and search |
 | **AI Assistant** | LLM-powered chat for AV / IT troubleshooting, document search, and system queries |
 | **Lights and Shades** | Multi-system lighting platform (Lutron, KNX, DALI, DMX) — per-zone control, shades / curtains, scenes, area control with floor map, persistent event log |

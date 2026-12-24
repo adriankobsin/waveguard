@@ -12,6 +12,13 @@ import 'react-grid-layout/css/styles.css'
 import 'leaflet/dist/leaflet.css'
 import '@/index.css'
 
+// Older versions kept a readable copy of the stored logins in every browser.
+try {
+  localStorage.removeItem('device-credentials-vault')
+} catch {
+  // Storage is blocked, so there is no copy either.
+}
+
 ReactDOM.createRoot(document.getElementById('root')).render(
   <App />
 )
