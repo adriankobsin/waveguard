@@ -22,6 +22,7 @@ import { getEquipmentIp } from "@/lib/snmp/snmpSwitchProfiles";
 import {
   listManagedSwitches,
   saveManagedSwitches,
+  saveOverviewHiddenIds,
   pollSwitch,
   pollAll,
   testInterface,
@@ -47,6 +48,8 @@ import {
   exportPortsCsv,
   downloadCsv,
 } from "@/lib/snmp/snmpAnalytics";
+import { filterForOverview } from "@/lib/snmp/overviewSelection";
+import OverviewSwitchPicker from "@/components/snmp/OverviewSwitchPicker";
 import SnmpFleetOverview from "@/components/snmp/SnmpFleetOverview";
 import SnmpPortMapPanel from "@/components/snmp/SnmpPortMapPanel";
 import SnmpSwitchWorkspace from "@/components/snmp/SnmpSwitchWorkspace";
@@ -175,6 +178,16 @@ export default function SnmpPage() {
   const summary = useMemo(
     () => computeFleetSummary(enriched, state.global),
     [enriched, state.global]
+  );
+
+  const overviewHiddenIds = state.global?.overviewHiddenIds;
+  const overviewDevices = useMemo(
+    () => filterForOverview(enriched, overviewHiddenIds),
+    [enriched, overviewHiddenIds]
+  );
+  const overviewSummary = useMemo(
+    () => computeFleetSummary(overviewDevices, state.global),
+    [overviewDevices, state.global]
   );
 
   const overviewPollMeta = useMemo(() => {
@@ -345,6 +358,20 @@ export default function SnmpPage() {
     }
   };
 
+  const handleSaveOverviewSelection = async (hiddenIds) => {
+    try {
+      const { global } = await saveOverviewHiddenIds(hiddenIds);
+      const patch = { overviewHiddenIds: global.overviewHiddenIds };
+      setState((prev) => ({ ...prev, global: { ...prev.global, ...patch } }));
+      setGlobalDraft((prev) => ({ ...prev, ...patch }));
+      toast.success("Overview updated");
+      return true;
+    } catch (err) {
+      toast.error(err.message || "Could not save the overview selection");
+      return false;
+    }
+  };
+
   const handleExport = () => {
     const csv = exportPortsCsv(enriched);
     downloadCsv(`waveguard-ports-${new Date().toISOString().slice(0, 10)}.csv`, csv);
@@ -450,7 +477,8 @@ export default function SnmpPage() {
 
   const glance = (
     <NetworkAtAGlance
-      enriched={enriched}
+      enriched={overviewDevices}
+      hiddenCount={enriched.length - overviewDevices.length}
       onOpenSwitches={() => handleTabChange("switches")}
       onOpenWan={() => handleTabChange("wan")}
     />
@@ -630,22 +658,35 @@ export default function SnmpPage() {
           </TabsList>
 
           <TabsContent value="overview" className="mt-0 space-y-8">
+            <OverviewSwitchPicker
+              devices={enriched}
+              hiddenIds={overviewHiddenIds || []}
+              onSave={handleSaveOverviewSelection}
+            />
             {glance}
-            <SnmpFleetOverview
-              summary={summary}
-              enriched={enriched}
-              onSelectSwitch={(id) => goToSwitch(id)}
-              onRemoveDevice={removeFromFleet}
-            />
-            <SnmpPortMapPanel
-              enriched={enriched}
-              onPoll={() => runPollAll(false)}
-              polling={polling}
-              pollMeta={overviewPollMeta}
-              discoverySnmpEnabled={discovery.snmpEnabled}
-              onPortClick={(switchId, port) => goToSwitch(switchId, port.port)}
-              onRemoveDevice={removeFromFleet}
-            />
+            {overviewDevices.length === 0 ? (
+              <p className="text-sm text-muted-foreground text-center py-12 rounded-xl border border-dashed border-border">
+                No switches selected. Use Choose switches to pick the ones to show here.
+              </p>
+            ) : (
+              <>
+                <SnmpFleetOverview
+                  summary={overviewSummary}
+                  enriched={overviewDevices}
+                  onSelectSwitch={(id) => goToSwitch(id)}
+                  onRemoveDevice={removeFromFleet}
+                />
+                <SnmpPortMapPanel
+                  enriched={overviewDevices}
+                  onPoll={() => runPollAll(false)}
+                  polling={polling}
+                  pollMeta={overviewPollMeta}
+                  discoverySnmpEnabled={discovery.snmpEnabled}
+                  onPortClick={(switchId, port) => goToSwitch(switchId, port.port)}
+                  onRemoveDevice={removeFromFleet}
+                />
+              </>
+            )}
           </TabsContent>
 
           <TabsContent value="switches" className="mt-0">
