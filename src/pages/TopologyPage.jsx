@@ -257,7 +257,7 @@ export default function TopologyPage() {
               <AvSignalFlowTab topologyData={topologyData} loading={false} onRefresh={handleFullRefresh} />
             )}
             {activeTab === "control" && (
-              <ControlPathTab topologyData={topologyData} loading={false} onRefresh={handleFullRefresh} />
+              <ControlPathTab />
             )}
             {activeTab === "rack" && <RackElevationTab topologyData={topologyData} onRefresh={handleFullRefresh} />}
             {activeTab === "deckmap" && <DeckMapTab topologyData={topologyData} />}

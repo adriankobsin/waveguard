@@ -60,9 +60,11 @@ export default function SignalFlowCanvas({
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    canvas.width = width;
-    canvas.height = height;
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.round(width * dpr);
+    canvas.height = Math.round(height * dpr);
     const ctx = canvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     const colors = readThemeColors();
     ctx.fillStyle = colors.background || "#060912";
     ctx.fillRect(0, 0, width, height);

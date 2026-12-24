@@ -3235,7 +3235,11 @@ const entityHandlers = {
     },
     get: (id) => db.signalLinks.find(s => s.id === id),
     create: (data) => {
-      const e = { id: "sig-" + Date.now(), ...data };
+      const e = { id: `sig-${crypto.randomUUID()}`, ...data };
+      // A device has one control processor, so a new control link replaces the old one.
+      if (e.kind === "control") {
+        db.signalLinks = db.signalLinks.filter(s => s.kind !== "control" || s.targetEquipmentId !== e.targetEquipmentId);
+      }
       db.signalLinks.push(e);
       return e;
     },

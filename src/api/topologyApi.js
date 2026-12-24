@@ -4,6 +4,7 @@ import {
   loadRackLayoutLocal,
   saveRackLayoutLocal,
 } from "@/lib/rackLayoutStorage";
+import { isDemoModeActive } from "@/lib/platformMode";
 
 const MOCK_APP = "mock-app";
 
@@ -72,6 +73,28 @@ export async function listSignalLinks(query) {
   }
   const rows = await base44.entities.SignalLink.list();
   return Array.isArray(rows) ? rows : unwrapList(rows);
+}
+
+function guardDemoWrite() {
+  if (isDemoModeActive()) {
+    throw new Error("Demo mode is read-only. Switch to Live in Settings → Platform mode to save control links.");
+  }
+}
+
+/** Save which processor controls each device. Replaces any earlier link for the same device. */
+export async function saveControlLinks(rows) {
+  guardDemoWrite();
+  const links = rows.map((r) => ({ kind: "control", ...r }));
+  if (isMockServer) {
+    return mockApi("/entities/SignalLink/bulk", { method: "POST", body: JSON.stringify(links) });
+  }
+  return base44.entities.SignalLink.bulkCreate(links);
+}
+
+export async function deleteSignalLink(id) {
+  guardDemoWrite();
+  if (isMockServer) return mockApi(`/entities/SignalLink/${id}`, { method: "DELETE" });
+  return base44.entities.SignalLink.delete(id);
 }
 
 /**

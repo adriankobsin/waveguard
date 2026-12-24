@@ -20,7 +20,7 @@ You can switch modes any time from **Settings → Platform mode**.
 | Item | What you'll find |
 |---|---|
 | **Dashboard** | Customisable widgets — device health, alerts, WAN status, **Lutron lights**, **Cisco switches**, network tiles |
-| **Topology** | Equipment table + deck plans / racks / AV signal flows / control paths |
+| **Topology** | Equipment table + deck plans / racks / AV signal flows / **Control path**: every control processor with the devices it controls. A solid line is a confirmed link, a dashed line is a likely one. Select a device to set what controls it. |
 | **Core Network** | Live SNMP port map, WAN management, and **Cisco Switches** (SSH + SNMP) — see below |
 | **Discovery** | Subnet scans (ping / ARP / full / SNMP) and auto-classification |
 | **Diagnoses** | All open findings across every subsystem with severity and acknowledgement |
