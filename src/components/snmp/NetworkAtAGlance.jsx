@@ -22,7 +22,7 @@ function Tile({ icon: Icon, title, value, detail, tone = "text-foreground", onCl
 }
 
 /** Top of Core Network → Overview: switches, wireless, internet and checks in one row. */
-export default function NetworkAtAGlance({ enriched = [], onOpenSwitches, onOpenWan }) {
+export default function NetworkAtAGlance({ enriched = [], hiddenCount = 0, onOpenSwitches, onOpenWan }) {
   const summary = useDashboardSummary();
   const [cisco, setCisco] = useState([]);
   const [wlcs, setWlcs] = useState([]);
@@ -35,7 +35,8 @@ export default function NetworkAtAGlance({ enriched = [], onOpenSwitches, onOpen
   }, []);
 
   const switches = enriched.filter((s) => s.deviceRole !== "wan_router");
-  const managed = cisco.filter((c) => !c.lastError && c.lastConnectedAt).length;
+  const shownIps = new Set(switches.map((s) => s.ip));
+  const managed = cisco.filter((c) => shownIps.has(c.host) && !c.lastError && c.lastConnectedAt).length;
   const portsUp = switches.reduce((n, s) => n + s.ports.filter((p) => p.status === "up").length, 0);
   const portsTotal = switches.reduce((n, s) => n + s.ports.length, 0);
   const wan = summary?.wan;
@@ -50,7 +51,9 @@ export default function NetworkAtAGlance({ enriched = [], onOpenSwitches, onOpen
         detail={
           switches.length
             ? `${managed} managed over SSH · ${portsUp} of ${portsTotal} ports in use`
-            : "None added yet. Add one in Switches."
+            : hiddenCount
+              ? "None selected for this page."
+              : "None added yet. Add one in Switches."
         }
         onClick={onOpenSwitches}
       />

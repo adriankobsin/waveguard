@@ -117,6 +117,7 @@ async function clientPollSwitch(equipmentId) {
   });
   if (!isDemoModeActive()) {
     const nextState = {
+      ...state,
       profiles: state.profiles.map((p) => (p.id === updated.id ? updated : p)),
     };
     await persistToSystemSettings(nextState);
@@ -190,6 +191,27 @@ export async function saveManagedSwitches(state) {
   const normalized = normalizeSnmpSwitchesState(state);
   await syncEquipmentLocations(normalized.profiles);
   return persistToSystemSettings(normalized);
+}
+
+/** Save which devices Core Network → Overview leaves out; throws if it can't be stored. */
+export async function saveOverviewHiddenIds(overviewHiddenIds) {
+  const [record] = isDemoModeActive()
+    ? []
+    : await base44.entities.SystemSettings.filter({ key: SNMP_SWITCHES_SETTINGS_KEY });
+  // Start from the stored state so a poll that finished meanwhile isn't overwritten.
+  const current = record?.value != null
+    ? normalizeSnmpSwitchesState(parseSettingsValue(record.value))
+    : await loadFromSystemSettings();
+  const next = normalizeSnmpSwitchesState({
+    ...current,
+    global: { ...current.global, overviewHiddenIds },
+  });
+  if (isDemoModeActive()) return next;
+  const row = { key: SNMP_SWITCHES_SETTINGS_KEY, value: next };
+  if (record) await base44.entities.SystemSettings.update(record.id, row);
+  else await base44.entities.SystemSettings.create(row);
+  // Announce the change only once it is stored: listeners reload from the server.
+  return saveSnmpSwitchesLocal(next);
 }
 
 export async function pollSwitch(equipmentId) {
