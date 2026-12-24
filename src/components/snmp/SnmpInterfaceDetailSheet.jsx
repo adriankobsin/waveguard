@@ -15,6 +15,10 @@ import {
   SheetDescription,
 } from "@/components/ui/sheet";
 import { Badge } from "@/components/ui/badge";
+import { ConnectedDeviceList } from "@/components/cisco/ConnectedDeviceCard";
+import { useConnectedDeviceDetails } from "@/hooks/useConnectedDeviceDetails";
+import { portKey } from "@/lib/av/avFlowModel";
+import { buildConnectedDevices } from "@/lib/network/connectedDevices";
 import { resolveConnectedEquipment } from "@/lib/snmp/resolveConnectedEquipment";
 import { formatSpeedMbps } from "@/lib/snmp/snmpAnalytics";
 
@@ -49,6 +53,25 @@ function Section({ title, icon: Icon, children }) {
   );
 }
 
+/** Devices on this port, from the switch's live tables when WaveGuard has its login, else from the last poll. */
+function connectedDevicesOnPort({ port, connected, equipmentList, lookup }) {
+  const onPort = (row) => portKey(row.port) === portKey(port.name);
+  const live = lookup.snapshot;
+  const macs = (live?.macs || []).filter(onPort);
+  const neighbors = {
+    lldp: (live?.neighbors?.lldp || []).filter(onPort),
+    cdp: (live?.neighbors?.cdp || []).filter(onPort),
+  };
+  if (!macs.length && !neighbors.lldp.length && !neighbors.cdp.length && port.macAddr) {
+    macs.push({ port: port.name, mac: port.macAddr, vlan: port.vlan });
+  }
+  // A record matched by name has no MAC of its own, so tie it to the only MAC on the port.
+  const equipment = connected && !connected.mac && macs.length === 1
+    ? equipmentList.map((e) => (e.id === connected.id ? { ...e, mac: macs[0].mac } : e))
+    : equipmentList;
+  return buildConnectedDevices({ snapshot: { macs, neighbors }, equipment, details: lookup.details })[0]?.devices || [];
+}
+
 export default function SnmpInterfaceDetailSheet({
   open,
   onOpenChange,
@@ -58,9 +81,16 @@ export default function SnmpInterfaceDetailSheet({
   testingPort,
   onTestPort,
 }) {
+  const lookup = useConnectedDeviceDetails({
+    host: sw?.ip,
+    macs: port?.macAddr ? [port.macAddr] : [],
+    refreshKey: sw?.lastPollAt,
+    enabled: open && !!port,
+  });
   if (!port) return null;
 
   const connected = resolveConnectedEquipment(equipmentList, port);
+  const devices = connectedDevicesOnPort({ port, connected, equipmentList, lookup });
   const status = port.status || "unknown";
   const poeLabel =
     port.poeWatts != null
@@ -137,46 +167,35 @@ export default function SnmpInterfaceDetailSheet({
             </Section>
           )}
 
-          <Section title="L2 neighbour" icon={Server}>
-            <DetailRow label="Detected name" value={port.connectedDevice} />
-            <DetailRow label="MAC address" value={port.macAddr} mono />
-            {!port.connectedDevice && !port.macAddr && (
-              <p className="text-xs text-muted-foreground py-3">No neighbour learned on this port.</p>
-            )}
-          </Section>
-
-          <Section title="Connected device" icon={Monitor}>
-            {connected ? (
-              <>
-                <DetailRow label="Name" value={connected.name} />
-                <DetailRow label="IP address" value={connected.ip} mono />
-                <DetailRow label="MAC address" value={connected.mac || port.macAddr} mono />
-                <DetailRow label="Make" value={connected.make || connected.vendor} />
-                <DetailRow label="Model" value={connected.model} mono />
-                <DetailRow label="Category" value={connected.category} />
-                <DetailRow label="Serial" value={connected.serial} mono />
-                <DetailRow label="Location" value={connected.location} />
-                <DetailRow label="Status" value={connected.status} />
-                <DetailRow label="Firmware" value={connected.firmware || connected.firmwareVersion} />
-                <Link
-                  to="/equipment"
-                  className="inline-flex items-center gap-1.5 text-xs text-primary hover:underline mt-3 mb-2"
-                >
+          <Section title={devices.length > 1 ? "Connected devices" : "Connected device"} icon={Monitor}>
+            <div className="py-3 space-y-3">
+              {devices.length > 0 ? (
+                <ConnectedDeviceList key={port.name} devices={devices} loading={lookup.loading} />
+              ) : connected ? (
+                <div>
+                  <DetailRow label="Name" value={connected.name} />
+                  <DetailRow label="IP address" value={connected.ip} mono />
+                  <DetailRow label="MAC address" value={connected.mac} mono />
+                  <DetailRow label="Make" value={connected.make || connected.vendor} />
+                  <DetailRow label="Model" value={connected.model} mono />
+                  <DetailRow label="Category" value={connected.category} />
+                  <DetailRow label="Serial" value={connected.serial} mono />
+                  <DetailRow label="Location" value={connected.location} />
+                  <DetailRow label="Status" value={connected.status} />
+                  <DetailRow label="Firmware" value={connected.firmware || connected.firmwareVersion} />
+                </div>
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  {lookup.loading ? "Looking up devices…" : port.connectedDevice || "No device seen on this interface."}
+                </p>
+              )}
+              {lookup.error && <p className="text-xs text-amber-400">Couldn&apos;t look up IP addresses: {lookup.error}</p>}
+              {(connected || devices.some((d) => d.equipmentId)) && (
+                <Link to="/equipment" className="inline-flex items-center gap-1.5 text-xs text-primary hover:underline">
                   <ExternalLink size={12} /> Open in Equipment
                 </Link>
-              </>
-            ) : port.connectedDevice || port.macAddr ? (
-              <>
-                <p className="text-xs text-muted-foreground py-2">
-                  Neighbour seen on this port but not matched to an Equipment record. Register the device in
-                  Equipment to link make, model, and IP automatically.
-                </p>
-                <DetailRow label="Detected name" value={port.connectedDevice} />
-                <DetailRow label="MAC address" value={port.macAddr} mono />
-              </>
-            ) : (
-              <p className="text-xs text-muted-foreground py-3">No device connected on this interface.</p>
-            )}
+              )}
+            </div>
           </Section>
 
           {sw?.lastPoll?.trafficHistory?.length > 0 && (

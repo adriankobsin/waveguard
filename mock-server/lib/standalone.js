@@ -14,6 +14,8 @@ import { CHANNEL_TYPES, normalizeChannel, maskChannel, mergeChannel, sendToChann
 import { hostHealth, gitInfo } from "./hostHealth.js";
 import { createConfigBackups } from "./configBackups.js";
 import { extractPersistentState } from "../persistence.js";
+import { snapshotMacs } from "../../src/lib/network/connectedDevices.js";
+import { createDeviceDirectory } from "./deviceDirectory.js";
 import { createAvFlow, AV_FLOW_SETTINGS_KEY } from "./avFlow.js";
 
 export const WAN_MONITOR_GROUP = "WAN";
@@ -164,7 +166,7 @@ export function buildLiveSeries(db, getSettingValue, { minutes = 60, now = Date.
   };
 }
 
-export function registerStandaloneFeatures(app, { db, auth, queueSave, broadcast, getCiscoSwitchClient, getSettingValue, getCiscoTargets }) {
+export function registerStandaloneFeatures(app, { db, auth, queueSave, broadcast, getCiscoSwitchClient, getSettingValue, getCiscoTargets, getLiveCiscoSwitches = () => [], knownRouterClients = () => [] }) {
   const save = () => queueSave(db);
   const vesselName = () => getSettingValue?.("general")?.name || "";
   const tech = auth.requireRole("admin", "technician");
@@ -194,6 +196,21 @@ export function registerStandaloneFeatures(app, { db, auth, queueSave, broadcast
     const ip = /^\d{1,3}(\.\d{1,3}){3}$/;
     if (!ip.test(rxIp || "") || !ip.test(txIp || "")) throw httpError(400, "rxIp and txIp must be IPv4 addresses");
     return avFlow.route({ rxIp, txIp });
+  }));
+
+  // ---------------------------------------------------------------- connected devices
+  const lookupDevices = createDeviceDirectory({
+    getSwitches: getLiveCiscoSwitches,
+    neighbours: tools.neighbours,
+    routerClients: knownRouterClients,
+    macVendor: tools.macVendor,
+  });
+  app.post("/api/network/connected-devices", handle(async (req) => {
+    const { host, macs } = req.body || {};
+    const sw = host ? getLiveCiscoSwitches().find((s) => s.host.toLowerCase() === String(host).toLowerCase()) : null;
+    const snapshot = sw ? { macs: sw.client.lastSnapshot.macs || [], neighbors: sw.client.lastSnapshot.neighbors || {} } : null;
+    const wanted = [...snapshotMacs(snapshot), ...(Array.isArray(macs) ? macs.slice(0, 2000).map(String) : [])];
+    return { snapshot, details: await lookupDevices(wanted) };
   }));
 
   // ---------------------------------------------------------------- health

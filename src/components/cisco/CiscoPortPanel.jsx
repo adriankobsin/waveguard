@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Loader2, Power, RotateCcw, PlugZap, Ban, Tag, Network } from "lucide-react";
 import { toast } from "sonner";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { ConnectedDeviceList } from "./ConnectedDeviceCard";
 import { ciscoPortAction, CISCO_PORT_ACTIONS } from "@/api/ciscoApi";
 
 const BTN = "w-full flex items-start gap-3 px-3 py-2.5 rounded-lg border border-border bg-secondary/40 hover:bg-muted text-left disabled:opacity-50";
@@ -10,7 +11,7 @@ const BTN = "w-full flex items-start gap-3 px-3 py-2.5 rounded-lg border border-
  * One port, the jobs an ETO actually does on it, no IOS required.
  * Changes are live immediately; the workspace offers "Save to switch" after.
  */
-export default function CiscoPortPanel({ open, port, switchRecord, vlans = [], canEdit, onClose, onChanged }) {
+export default function CiscoPortPanel({ open, port, devices = [], devicesLoading = false, switchRecord, vlans = [], canEdit, onClose, onChanged }) {
   const [busy, setBusy] = useState(null);
   const [vlan, setVlan] = useState("");
   const [desc, setDesc] = useState("");
@@ -50,7 +51,7 @@ export default function CiscoPortPanel({ open, port, switchRecord, vlans = [], c
   const poe = port.poeWatts > 0 || port.poeStatus === "on";
   return (
     <Dialog open={open} onOpenChange={(v) => !v && onClose()}>
-      <DialogContent className="max-w-md">
+      <DialogContent className="max-w-md max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="font-mono">{port.name}{port.ifAlias ? <span className="font-sans text-muted-foreground font-normal"> · {port.ifAlias}</span> : null}</DialogTitle>
         </DialogHeader>
@@ -59,8 +60,11 @@ export default function CiscoPortPanel({ open, port, switchRecord, vlans = [], c
           <div className="rounded-lg border border-border p-2"><div className="text-muted-foreground">VLAN</div><div className="font-semibold">{port.trunk ? "trunk" : port.vlan ?? "—"}</div></div>
           <div className="rounded-lg border border-border p-2"><div className="text-muted-foreground">PoE</div><div className="font-semibold">{port.poeWatts != null ? `${port.poeWatts} W` : "—"}</div></div>
         </div>
-        {(port.connectedDevice || port.macCount > 0) && (
-          <p className="text-xs text-muted-foreground">Connected: <span className="text-foreground">{port.connectedDevice || `${port.macCount} device(s)`}</span>{port.macAddr ? <span className="font-mono"> · {port.macAddr}</span> : null}</p>
+        {devices.length > 0 && (
+          <div className="space-y-1.5 min-w-0">
+            <p className="text-xs text-muted-foreground">Connected {devices.length === 1 ? "device" : "devices"}</p>
+            <ConnectedDeviceList key={port.name} devices={devices} loading={devicesLoading} />
+          </div>
         )}
         {port.errors && (port.errors.fcs > 0 || port.errors.in > 0) && (
           <p className="text-xs text-amber-400">{(port.errors.fcs + port.errors.in).toLocaleString()} receive errors — usually a bad cable or termination.</p>

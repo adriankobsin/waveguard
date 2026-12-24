@@ -180,6 +180,11 @@ class CiscoSwitchClient extends EventEmitter {
     }
   }
 
+  /** IP-to-MAC pairs from the switch's ARP, device-tracking and DHCP snooping tables. */
+  async getIpBindings() {
+    return this._ssh.getIpBindings();
+  }
+
   async getMulticast() {
     return this._ssh.getMulticast();
   }

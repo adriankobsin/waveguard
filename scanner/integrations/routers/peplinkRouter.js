@@ -336,6 +336,19 @@ export function applyLiveReadings(normalized, { publicIp = null, traffic = null 
   return normalized;
 }
 
+const clientsByRouter = new Map();
+
+function rememberClients(ip, clientData) {
+  const list = clientData?.response?.list;
+  if (!Array.isArray(list)) return;
+  clientsByRouter.set(ip, list.filter((c) => c?.mac && c?.ip).map((c) => ({ mac: c.mac, ip: c.ip, name: c.name || null })));
+}
+
+/** Devices each router listed at its last poll: MAC, IP and the name they gave the router. */
+export function knownRouterClients() {
+  return [...clientsByRouter.values()].flat();
+}
+
 async function pollLocalDevice(ip, profile) {
   const [wanResult, fwResult, sysResult, clientResult] = await withDeviceAuth(ip, profile, (auth) => {
     const get = (path, query = "") => {
@@ -349,6 +362,8 @@ async function pollLocalDevice(ip, profile) {
       get("status.client", "activeOnly=yes&outputWeight=full").catch(() => null),
     ]);
   });
+
+  rememberClients(ip, clientResult);
 
   const gateway = extractActiveGateway(wanResult);
   const [publicIp, gatewayPingMs] = await Promise.all([

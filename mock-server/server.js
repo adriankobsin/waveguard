@@ -33,7 +33,7 @@ import {
   CREDENTIALS_VAULT_KEY,
   normalizeCredentialsVault,
 } from "../src/lib/credentials/credentialsVault.js";
-import { peplinkRouterAdapter } from "../scanner/integrations/routers/peplinkRouter.js";
+import { knownRouterClients, peplinkRouterAdapter } from "../scanner/integrations/routers/peplinkRouter.js";
 import { ciscoRouterAdapter } from "../scanner/integrations/routers/ciscoRouterAdapter.js";
 import { genericRouterAdapter } from "../scanner/integrations/routers/genericRouterAdapter.js";
 import { getRouterAdapter, detectRouterVendor } from "../scanner/integrations/routers/index.js";
@@ -4056,6 +4056,12 @@ standalone = registerStandaloneFeatures(app, {
   broadcast,
   getCiscoSwitchClient,
   getSettingValue: (key) => db.systemSettings.find((s) => s.key === key)?.value,
+  // Switches that have been polled; reuses the poller's session instead of a second login.
+  getLiveCiscoSwitches: () => getStoredCiscoSwitches().switches
+    .filter((s) => s.enabled && s.host)
+    .map((s) => ({ host: s.host, name: s.label || s.system?.hostname || s.host, client: getCiscoSwitchClient(s) }))
+    .filter((s) => s.client?.lastSnapshot),
+  knownRouterClients,
   // Latest snapshot of every enabled Cisco switch (polls if none cached yet) for AV Flow.
   getCiscoTargets: async () => {
     const targets = getStoredCiscoSwitches().switches.filter((s) => s.enabled && s.host);
