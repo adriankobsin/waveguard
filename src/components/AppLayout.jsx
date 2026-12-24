@@ -4,10 +4,10 @@ import {
   LayoutDashboard, Network, Activity, Wrench, Settings,
   Wifi, Menu, X, Search, Bell, Share2,
   BookOpen, Bot, Cable, Package, FileText,   Lightbulb, Music, Radar, Thermometer,
-  Sun, Moon, FlaskConical, Loader2, HeartPulse, Terminal, LogOut, UserCircle2, Workflow,
+  Sun, Moon, FlaskConical, Loader2, HeartPulse, Terminal, LogOut, UserCircle2, Workflow, KeyRound,
 } from "lucide-react";
 import { useAuth } from "@/lib/AuthContext";
-import { ROLE_LABELS } from "@/lib/permissions";
+import { ROLE_LABELS, isAdmin } from "@/lib/permissions";
 import { monitorSummary } from "@/api/standaloneApi";
 import { useBranding, DEFAULT_BRANDING } from "@/contexts/BrandingContext";
 import { useTheme } from "@/contexts/ThemeContext";
@@ -28,6 +28,7 @@ const NAV = [
   { to: "/maintenance", icon: Wrench, label: "Maintenance" },
   { to: "/equipment", icon: Package, label: "Equipment" },
   { to: "/cables", icon: Cable, label: "Cables" },
+  { to: "/accounts", icon: KeyRound, label: "Accounts & Passwords", adminOnly: true },
   { to: "/documents", icon: BookOpen, label: "Documents" },
   { to: "/assistant", icon: Bot, label: "AI Assistant" },
   { to: "/lighting", icon: Lightbulb, label: "Lights and Shades" },
@@ -253,7 +254,7 @@ function AppLayoutContent() {
 
         {/* Nav */}
         <nav className="flex-1 px-3 py-2 space-y-0.5 overflow-y-auto">
-          {NAV.map(item => (
+          {NAV.filter(item => !item.adminOnly || isAdmin(user)).map(item => (
             <NavLink
               key={item.to}
               to={item.to}

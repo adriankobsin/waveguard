@@ -14,7 +14,7 @@ import {
 import { resolveEquipmentModelString } from "@/lib/snmp/networkDeviceCatalog";
 import { getVendorInfo, DEVICE_ROLE_LABELS, VENDOR_REGISTRY } from "@/lib/integrations/vendorRegistry";
 import { testPeplinkConnection } from "@/api/snmpSwitchApi";
-import { listCredentials } from "@/api/credentialsApi";
+import { listAccounts } from "@/api/accountsApi";
 import { findCredentialForEquipment } from "@/lib/credentials/credentialsVault";
 import { matchPeplinkDevice, getPeplinkDefaultLogin } from "@/lib/integrations/peplink/peplinkDeviceCatalog";
 
@@ -50,7 +50,7 @@ export default function SnmpSwitchSettingsDrawer({
     setDraft(profile);
     setEqDraft(equipmentToDraft(equipment));
     if (!profile?.equipmentId) return;
-    listCredentials().then((creds) => {
+    listAccounts().catch(() => []).then((creds) => {
       if (!mountedRef.current) return;
       const linked = findCredentialForEquipment(
         creds,
@@ -63,7 +63,8 @@ export default function SnmpSwitchSettingsDrawer({
           browserLogin: {
             loginUrl: linked.loginUrl || d.browserLogin?.loginUrl,
             username: linked.username || d.browserLogin?.username,
-            password: linked.password || d.browserLogin?.password,
+            // The list never carries passwords; an untouched field keeps the stored one.
+            password: d.browserLogin?.password,
             credentialId: linked.id,
           },
         }));
@@ -305,7 +306,7 @@ export default function SnmpSwitchSettingsDrawer({
 
         <div className="rounded-xl border border-primary/25 bg-primary/5 p-4 space-y-3">
           <p className="text-xs font-semibold text-foreground uppercase tracking-wide">
-            Browser login (saved to credentials vault)
+            Browser login (saved to Accounts &amp; Passwords)
           </p>
           <label className="block text-xs text-muted-foreground">
             Login URL
@@ -353,13 +354,13 @@ export default function SnmpSwitchSettingsDrawer({
           </div>
           <p className="text-[10px] text-muted-foreground">
             Peplink default: username <code className="text-foreground">admin</code>, blank password until
-            first-login wizard. Also editable in Settings → Login credentials.
+            first-login wizard. A new password typed here also updates Accounts &amp; Passwords.
           </p>
           <Link
-            to="/settings?section=credentials"
+            to="/accounts"
             className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
           >
-            <ExternalLink size={12} /> Open credentials vault
+            <ExternalLink size={12} /> Open Accounts &amp; Passwords
           </Link>
         </div>
 

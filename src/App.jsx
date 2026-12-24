@@ -27,6 +27,7 @@ const AudioPage = lazy(() => import('./pages/AudioPage'));
 const AvFlowPage = lazy(() => import('./pages/AvFlowPage'));
 const HVACPage = lazy(() => import('./pages/HVACPage'));
 const MonitoringPage = lazy(() => import('./pages/MonitoringPage'));
+const AccountsPage = lazy(() => import('./pages/AccountsPage'));
 const NetworkToolsPage = lazy(() => import('./pages/NetworkToolsPage'));
 
 // Layout
@@ -99,6 +100,7 @@ function App() {
             <Route path="/hvac" element={<HVACPage />} />
             <Route path="/monitoring" element={<MonitoringPage />} />
             <Route path="/tools" element={<NetworkToolsPage />} />
+            <Route path="/accounts" element={<AccountsPage />} />
             <Route path="/settings" element={<SettingsPage />} />
           </Route>
           </Route>

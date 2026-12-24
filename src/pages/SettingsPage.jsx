@@ -4,7 +4,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import {
   Settings, Mail, Brain, Database, Bell,
   ChevronRight, CheckCircle2, AlertTriangle, Loader2, Eye, EyeOff, Plus, X, Upload, ImageIcon,
-  Anchor, LayoutDashboard, Puzzle, Key, BookOpen, Users, HardDrive, Wifi, MapPin,
+  Anchor, LayoutDashboard, Puzzle, BookOpen, Users, HardDrive, Wifi, MapPin,
   Save, RotateCcw, Activity, FlaskConical, HelpCircle,
 } from "lucide-react";
 import { useSettings } from "@/hooks/useSettings";
@@ -27,7 +27,6 @@ import {
 import DecksRoomsPanel from "@/pages/settings/DecksRoomsPanel";
 import DiscoverySettingsPanel from "@/pages/settings/DiscoverySettingsPanel";
 import PlatformResetPanel from "@/pages/settings/PlatformResetPanel";
-import CredentialsVaultPanel from "@/components/credentials/CredentialsVaultPanel";
 import { HelpPanel } from "@/pages/HelpPage";
 import { uploadLogoFile } from "@/lib/uploadLogo";
 import { toast } from "sonner";
@@ -43,7 +42,6 @@ const SECTIONS = [
   { key: "dashboard",          label: "Dashboard widgets",   icon: LayoutDashboard, desc: "Add and arrange dashboard widgets" },
   { key: "discovery",          label: "Network discovery",   icon: Wifi,            desc: "Scan subnets, SNMP, and agent URL" },
   { key: "integrations",       label: "Integrations",        icon: Puzzle,          desc: "Vendor drivers and external services" },
-  { key: "credentials",        label: "Login credentials",   icon: Key,             desc: "Import or manage device logins; auto-filled from spreadsheet imports" },
   { key: "ai",                 label: "AI & OpenAI",         icon: Brain,           desc: "OpenAI API key, chat model, embeddings" },
   { key: "documentation",      label: "Documentation",       icon: BookOpen,        desc: "Storage path and AI re-indexing" },
   { key: "help",               label: "Help",                icon: HelpCircle,      desc: "Platform guides, deployment, and integration APIs" },
@@ -514,7 +512,6 @@ const PANEL_COMPONENTS = {
   discovery:     DiscoverySettingsPanel,
   dashboard:     DashboardWidgetsPanel,
   integrations:  IntegrationsPanel,
-  credentials:   CredentialsVaultPanel,
   ai:            AIPanel,
   documentation: DocumentationPanel,
   help:          HelpPanel,

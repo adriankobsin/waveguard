@@ -89,7 +89,7 @@ On **Core Network → Cisco Switches → Ports**, click a port to restart it, po
 
 | Role | Can do |
 |---|---|
-| Administrator | Everything, including users, credentials, alert channels, updates, factory reset |
+| Administrator | Everything, including users, Accounts & Passwords, alert channels, updates, factory reset |
 | Technician | Network scans, monitors, config backups, discovery, device settings |
 | Crew / operator | Day-to-day control: lighting, audio, HVAC, maintenance tasks |
 | Viewer | Look at everything, change nothing |

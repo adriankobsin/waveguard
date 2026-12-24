@@ -27,6 +27,7 @@ You can switch modes any time from **Settings → Platform mode**.
 | **Maintenance** | Scheduled tasks with priority, status and due-date alerts |
 | **Equipment** | Equipment database — import vessel spreadsheets here |
 | **Cables** | Physical-cable register |
+| **Accounts & Passwords** | Administrators only. Wi-Fi passwords, device logins and online accounts |
 | **Documents** | Technical document library with search |
 | **AI Assistant** | Chat with the platform's LLM for troubleshooting / lookup |
 | **Lights and Shades** | The lighting platform — see below |
@@ -185,6 +186,15 @@ In **Topology**, hover a device row and click **Scan**. Results are written to t
 ### Importing a vessel spreadsheet
 
 **Equipment → Import spreadsheet** accepts multi-sheet `.xlsx` workbooks (Albatros-style or similar). Pick the file, choose Merge or Replace per sheet, and confirm. Credential columns are stripped before anything is persisted.
+
+### Storing accounts and passwords
+
+**Accounts & Passwords** in the sidebar is only visible to administrators.
+
+- Click the eye to show one password for 30 seconds, or the copy button to copy it without showing it. Both are recorded under **Activity**, along with every change.
+- **Import** reads `.xlsx`, `.csv` or `.json` files with Username and Password columns, or a Wi-Fi table with SSID or VLAN ID and Password columns.
+- If an older spreadsheet import put Wi-Fi passwords in the equipment list, a yellow bar offers to move them. Check the names, then confirm.
+- Passwords are encrypted on the server's disk. They are left out of **Settings → Backup & restore**, but **Settings → Server & updates → full backup** contains them in readable form.
 
 ### Acknowledging a diagnosis
 

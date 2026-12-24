@@ -29,10 +29,6 @@ import {
   profileIdForEquipment,
   normalizeSnmpPort,
 } from "../src/lib/snmp/snmpSwitchProfiles.js";
-import {
-  CREDENTIALS_VAULT_KEY,
-  normalizeCredentialsVault,
-} from "../src/lib/credentials/credentialsVault.js";
 import { knownRouterClients, peplinkRouterAdapter } from "../scanner/integrations/routers/peplinkRouter.js";
 import { ciscoRouterAdapter } from "../scanner/integrations/routers/ciscoRouterAdapter.js";
 import { genericRouterAdapter } from "../scanner/integrations/routers/genericRouterAdapter.js";
@@ -114,6 +110,7 @@ import { config } from "./lib/config.js";
 import { createAuth, sanitizeUser } from "./lib/auth.js";
 import { registerStandaloneFeatures, serveFrontend } from "./lib/standalone.js";
 import { repairEquipmentData } from "./lib/dataRepair.js";
+import { createAccounts, registerAccountRoutes, isVaultSetting, withoutVault, redactBackup } from "./lib/accounts.js";
 import { addClient, broadcast, clientCount } from "./events.js";
 import { listLanIPv4Addresses, buildPublicOrigin } from "./lanAccess.js";
 import { getDb, seedTypes, listTypes, listConfigs, getConfig, createConfig, updateConfig, deleteConfig, logEvent, getLogs, getDashboardStats, getCategories } from "./db/database.js";
@@ -156,7 +153,7 @@ let standalone = null;
 app.use((req, res, next) => (auth ? auth.middleware(req, res, next) : res.status(503).json({ message: "Starting up" })));
 app.use(express.json({ limit: "25mb" }));
 // Tool runs, logins and monitor checks are not data changes — don't trigger a save + UI-wide refresh.
-const NO_CHANGE_BROADCAST = /^\/api\/(tools|auth|system\/update|monitors\/[^/]+\/check|notifications\/channels\/[^/]+\/test|apps\/[^/]+\/auth)(\/|$)/;
+const NO_CHANGE_BROADCAST = /^\/api\/(tools|auth|accounts|system\/update|monitors\/[^/]+\/check|notifications\/channels\/[^/]+\/test|apps\/[^/]+\/auth)(\/|$)/;
 app.use((req, res, next) => {
   if (req.method !== "GET" && !NO_CHANGE_BROADCAST.test(req.path)) {
     const originalJson = res.json.bind(res);
@@ -279,6 +276,10 @@ if (persisted) {
 auth = createAuth(db, { onChange: () => queueSave(db) });
 auth.ensureAdmin();
 auth.registerRoutes(app);
+
+// ---- Accounts & Passwords ----
+const accounts = createAccounts(db);
+registerAccountRoutes(app, { accounts, auth, save: () => queueSave(db), broadcast });
 
 // ---- Helpers ----
 function enrichEquipmentMeta(item) {
@@ -1254,42 +1255,6 @@ app.post("/api/apps/:appId/functions/snmpPollAll", async (_req, res) => {
     console.error("[snmpPollAll]", err);
     res.status(500).json({ success: false, error: err.message });
   }
-});
-
-function getCredentialsVault() {
-  const row = db.systemSettings.find((s) => s.key === CREDENTIALS_VAULT_KEY);
-  let raw = row?.value;
-  if (typeof raw === "string") {
-    try {
-      raw = JSON.parse(raw);
-    } catch {
-      raw = null;
-    }
-  }
-  return normalizeCredentialsVault(raw || []);
-}
-
-function saveCredentialsVault(credentials) {
-  const normalized = normalizeCredentialsVault(credentials);
-  const row = db.systemSettings.find((s) => s.key === CREDENTIALS_VAULT_KEY);
-  if (row) row.value = normalized;
-  else {
-    db.systemSettings.push({
-      id: `setting-cred-vault-${Date.now()}`,
-      key: CREDENTIALS_VAULT_KEY,
-      value: normalized,
-    });
-  }
-  return normalized;
-}
-
-app.get("/api/apps/:appId/credentials/vault", (_req, res) => {
-  res.json(getCredentialsVault());
-});
-
-app.put("/api/apps/:appId/credentials/vault", (req, res) => {
-  const saved = saveCredentialsVault(req.body);
-  res.json(saved);
 });
 
 app.get("/api/apps/:appId/peplink/credentials", (_req, res) => {
@@ -3101,6 +3066,11 @@ app.post("/api/apps/:appId/functions/updateDevice", (req, res) => {
 // ============================================================
 // ENTITIES (generic CRUD)
 // ============================================================
+/** Accounts & Passwords entries only change through /api/accounts. */
+function refuseVault(row) {
+  if (isVaultSetting(row)) throw Object.assign(new Error("Use Accounts & Passwords to change stored logins"), { status: 403 });
+}
+
 const entityHandlers = {
   // Users are read-only through the generic entity API; manage them via /users (admin only).
   User: {
@@ -3149,12 +3119,12 @@ const entityHandlers = {
   },
   SystemSettings: {
     filter: (q) => {
-      if (q?.key) return db.systemSettings.filter(s => s.key === q.key);
-      return db.systemSettings;
+      const rows = withoutVault(db.systemSettings);
+      return q?.key ? rows.filter(s => s.key === q.key) : rows;
     },
-    list: () => db.systemSettings,
-    create: (data) => { const e = { id: "setting-" + Date.now(), ...data }; db.systemSettings.push(e); return e; },
-    update: (id, data) => { const e = db.systemSettings.find(s => s.id === id); if (e) Object.assign(e, data); return e; },
+    list: () => withoutVault(db.systemSettings),
+    create: (data) => { refuseVault(data); const e = { id: "setting-" + Date.now(), ...data }; db.systemSettings.push(e); return e; },
+    update: (id, data) => { const e = db.systemSettings.find(s => s.id === id); refuseVault(e); refuseVault(data); if (e) Object.assign(e, data); return e; },
   },
   LayoutTopology: {
     list: () => db.layoutTopology,
@@ -3509,17 +3479,7 @@ app.post("/api/apps/:appId/functions/importVesselSpreadsheet", async (req, res) 
       console.warn("[importVesselSpreadsheet] panel cleanup skipped:", cleanupErr.message);
     }
 
-    let credentialsImported = 0;
-    if (payload.credentials?.length) {
-      const {
-        mergeCredentialsIntoVault,
-        linkCredentialsToEquipment,
-      } = await import("../src/lib/credentials/credentialsVault.js");
-      const linked = linkCredentialsToEquipment(payload.credentials, db.equipment);
-      const merged = mergeCredentialsIntoVault(getCredentialsVault(), linked);
-      saveCredentialsVault(merged);
-      credentialsImported = linked.length;
-    }
+    const { credentialsImported } = accounts.importBatch(payload.credentials || [], req.user);
 
     queueSave(db);
     res.json({ success: true, ...result, credentialsImported });
@@ -3658,7 +3618,8 @@ app.get("/api/apps/:appId/lan", (_req, res) => {
 // SETTINGS API (backups, integrations test, users, AI, docs)
 // ============================================================
 function collectBackupSnapshot() {
-  const settings = db.systemSettings.filter((s) => s.key);
+  // Any signed-in user can open these backups, so the Accounts & Passwords vault stays out.
+  const settings = withoutVault(db.systemSettings).filter((s) => s.key);
   const users = db.users.map(sanitizeUser);
   return {
     systemSettings: settings,
@@ -3701,13 +3662,13 @@ app.post("/api/apps/:appId/platform/reset", handlePlatformReset);
 app.post("/api/apps/:appId/functions/resetPlatform", handlePlatformReset);
 
 app.get("/api/apps/:appId/backups", (req, res) => {
-  res.json({ backups: db.backups });
+  res.json({ backups: db.backups.map(redactBackup) });
 });
 
 app.get("/api/apps/:appId/backups/:id", (req, res) => {
   const backup = db.backups.find((b) => b.id === req.params.id);
   if (!backup) return res.status(404).json({ message: "Backup not found" });
-  res.json(backup);
+  res.json(redactBackup(backup));
 });
 
 app.post("/api/apps/:appId/backups", (req, res) => {
@@ -3735,7 +3696,8 @@ app.post("/api/apps/:appId/backups/:id/restore", (req, res) => {
   if (!backup) return res.status(404).json({ message: "Backup not found" });
   const snap = backup.snapshot;
   if (snap?.systemSettings) {
-    snap.systemSettings.forEach((s) => {
+    // Older backups hold a copy of the accounts; restoring it would undo later changes.
+    withoutVault(snap.systemSettings).forEach((s) => {
       const existing = db.systemSettings.find((x) => x.key === s.key);
       if (existing) Object.assign(existing, s);
       else db.systemSettings.push({ id: "setting-" + Date.now(), ...s });

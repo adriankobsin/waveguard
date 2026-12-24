@@ -10,6 +10,7 @@ import { detectGenericHeaderRow, rowToGenericEquipment } from "./headerMapping.j
 import { extractCableTagFromText } from "./cableTag.js";
 import {
   extractCredentialsFromSheetRows,
+  extractWifiNetworks,
   dedupeExtractedCredentials,
 } from "../credentials/extractCredentials.js";
 import { normalizePatchPanelId } from "./normalize.js";
@@ -599,10 +600,14 @@ export function parseWorkbook(buffer) {
     }
 
     const ws = wb.Sheets[sheetName];
-    const rows = trimSheetRows(
+    const allRows = trimSheetRows(
       XLSX.utils.sheet_to_json(ws, { header: 1, defval: "", raw: false })
     );
-    extractedCredentials.push(...extractCredentialsFromSheetRows(sheetName, rows));
+    extractedCredentials.push(...extractCredentialsFromSheetRows(sheetName, allRows));
+    // Wi-Fi networks go to Accounts & Passwords; blanked here so row numbers stay the same.
+    const wifi = extractWifiNetworks(sheetName, allRows);
+    extractedCredentials.push(...wifi.credentials);
+    const rows = allRows.map((row, i) => (wifi.rowIndexes.has(i) ? row.map(() => "") : row));
 
     // Unknown sheet → try compact patch rows first, then header-based patch, then generic equipment.
     if (sheetType === SHEET_GROUPS.skip) {

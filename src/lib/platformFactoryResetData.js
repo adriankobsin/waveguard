@@ -179,4 +179,5 @@ export function applyFactoryResetToDb(db) {
   db.alertEvents = [];
   db.configBackups = [];
   db.notificationChannels = [];
+  db.accountLog = [];
 }
