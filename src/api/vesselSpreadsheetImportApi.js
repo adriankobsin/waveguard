@@ -23,7 +23,7 @@ import {
   DISCOVERY_SETTINGS_KEY,
 } from "@/lib/discoverySettings";
 import { saveRackLayoutLocal } from "@/lib/rackLayoutStorage";
-import { importCredentialsBatch } from "@/api/credentialsApi";
+import { importAccounts } from "@/api/accountsApi";
 
 async function listCables() {
   if (isMockServer) {
@@ -212,8 +212,7 @@ export async function invokeVesselSpreadsheetImport(payload, options = {}) {
 
 async function persistSpreadsheetCredentials(payload) {
   if (!payload?.credentials?.length) return { credentialsImported: 0 };
-  const equipment = await listEquipment();
-  return importCredentialsBatch(payload.credentials, equipment);
+  return importAccounts(payload.credentials);
 }
 
 export async function commitVesselSpreadsheetImport(payload, options = {}) {
@@ -230,8 +229,8 @@ export async function commitVesselSpreadsheetImport(payload, options = {}) {
       throw new Error(result.error || "Import failed");
     }
     syncImportSideEffects(payload);
-    const credResult = await persistSpreadsheetCredentials(payload);
-    return { ...result, ...credResult };
+    // The server stores the logins as part of the same import.
+    return result;
   }
 
   const result = await commitVesselImport(buildDeps(), payload, options);

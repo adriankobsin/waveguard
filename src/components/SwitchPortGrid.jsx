@@ -72,6 +72,13 @@ function PortCell({ port, selected, onClick, compact = false }) {
   );
 }
 
+/** Ports from different stack members can share a number, so compare by name. */
+function samePort(a, b) {
+  if (!a || !b) return false;
+  if (a.name && b.name) return a.name === b.name;
+  return a.index === b.index;
+}
+
 function PortRow({ ports, selectedPort, onSelectPort, label }) {
   return (
     <div className="space-y-1">
@@ -81,8 +88,8 @@ function PortRow({ ports, selectedPort, onSelectPort, label }) {
           <PortCell
             key={port.index}
             port={port}
-            selected={selectedPort?.index === port.index}
-            onClick={() => onSelectPort?.(selectedPort?.index === port.index ? null : port)}
+            selected={samePort(selectedPort, port)}
+            onClick={() => onSelectPort?.(samePort(selectedPort, port) ? null : port._original || port)}
           />
         ))}
       </div>

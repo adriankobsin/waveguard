@@ -50,7 +50,6 @@ import {
   WAN_MANAGEMENT_CHANGED_EVENT,
   saveWanManagementLocal,
 } from "@/lib/wan/wanManagementSettings";
-import { CREDENTIALS_CHANGED_EVENT, saveCredentialsLocal } from "@/lib/credentials/credentialsVault";
 import {
   FACTORY_GENERAL,
   buildFactoryRackLayout,
@@ -138,7 +137,6 @@ export function clearPlatformBrowserCaches() {
   saveCiscoEventLogLocal(ciscoEventLog);
   saveSnmpSwitchesLocal(snmpSwitches);
   saveWanManagementLocal(wanManagement);
-  saveCredentialsLocal([]);
 
   window.dispatchEvent(new CustomEvent("waveguard-general-settings-changed", { detail: FACTORY_GENERAL }));
   window.dispatchEvent(new CustomEvent(SITE_LOCATIONS_CHANGED_EVENT, { detail: siteLocations }));
@@ -155,5 +153,4 @@ export function clearPlatformBrowserCaches() {
   window.dispatchEvent(new CustomEvent(NETWORK_CISCO_EVENT_LOG_CHANGED_EVENT, { detail: ciscoEventLog }));
   window.dispatchEvent(new CustomEvent(SNMP_SWITCHES_CHANGED_EVENT, { detail: snmpSwitches }));
   window.dispatchEvent(new CustomEvent(WAN_MANAGEMENT_CHANGED_EVENT, { detail: wanManagement }));
-  window.dispatchEvent(new CustomEvent(CREDENTIALS_CHANGED_EVENT, { detail: [] }));
 }

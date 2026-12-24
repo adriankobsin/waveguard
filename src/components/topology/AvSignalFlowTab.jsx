@@ -27,7 +27,7 @@ export default function AvSignalFlowTab({ topologyData, onRefresh, loading }) {
     const ro = new ResizeObserver(update);
     ro.observe(node);
     return () => ro.disconnect();
-  }, []);
+  }, [loading, linksLoading]);
 
   useEffect(() => {
     let cancelled = false;

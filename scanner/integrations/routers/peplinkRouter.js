@@ -1,7 +1,8 @@
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { RouterAdapter, normalizePortShape, ERROR_CODES } from "./baseAdapter.js";
-import { mockProfileForPort, runMockSpeedTest, simulateSpeedTestLatency, mockWanTraffic } from "./mockRouterData.js";
-import { fetchJson, fetchWithTimeout, authHeader, cookieHeader } from "./transport.js";
+import { runMockSpeedTest, simulateSpeedTestLatency, mockWanTraffic } from "./mockRouterData.js";
+import { deviceFetch, fetchJson, fetchWithTimeout, authHeader, cookieHeader } from "./transport.js";
 
 const INCONTROL_BASE = process.env.PEPLINK_INCONTROL_URL || "https://api.ic.peplink.com";
 const DEFAULT_TIMEOUT = 8000;
@@ -64,7 +65,7 @@ async function getIncontrolToken(clientId, clientSecret) {
   return data.access_token;
 }
 
-function normalizePeplinkResponse(wanData, firmwareData, systemData) {
+export function normalizePeplinkResponse(wanData, firmwareData, systemData) {
   const ports = [];
   let idx = 1;
   const conns = wanData?.response || {};
@@ -99,7 +100,7 @@ function normalizePeplinkResponse(wanData, firmwareData, systemData) {
         publicIp: conn.ip || null,
         gateway: conn.gateway || null,
         dns: Array.isArray(conn.dns) ? conn.dns.join(", ") : conn.dns || null,
-        isp: conn.carrier?.carrierName || extractCarrier(conn) || conn.name || "WAN",
+        isp: conn.carrier?.name || conn.carrier?.carrierName || extractCarrier(conn) || conn.name || "WAN",
         signalDbm,
         carrier: isCellular ? (conn.cellular?.network || conn.modem?.carrier?.carrierName || null) : null,
         imei: cellularInfo?.imei,
@@ -110,6 +111,7 @@ function normalizePeplinkResponse(wanData, firmwareData, systemData) {
         latencyMs: null,
         vpnUp: null,
         connId,
+        wanPriority: conn.priority ?? null,
         uptime: conn.uptime || null,
       },
     });
@@ -189,6 +191,7 @@ function extractSignalDbm(conn) {
 
 function extractCarrier(conn) {
   const cell = conn.cellular;
+  if (cell?.carrier?.name) return cell.carrier.name;
   if (cell?.carrier?.carrierName) return cell.carrier.carrierName;
   if (cell?.network) return cell.network;
   if (conn.modem?.carrier?.carrierName) return conn.modem.carrier.carrierName;
@@ -197,28 +200,49 @@ function extractCarrier(conn) {
 }
 
 async function sessionLogin(ip, username, password) {
-  const res = await fetchWithTimeout(`https://${ip}/api/login`, {
+  const res = await deviceFetch(`https://${ip}/api/login`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ username, password }),
     timeout: DEFAULT_TIMEOUT,
   });
   if (res.status === 401 || res.status === 403) {
-    throw Object.assign(new Error(`Login failed (${res.status}) — check credentials`), { _code: ERROR_CODES.ACCESS_DENIED });
+    throw new Error("Login failed: the Peplink rejected the username or password");
   }
-  if (!res.ok) {
-    throw new Error(`Login failed (${res.status})`);
-  }
+  if (!res.ok) throw new Error(`The Peplink login page returned ${res.status}`);
   const body = await res.json();
   if (body.stat === "fail") {
-    throw Object.assign(new Error(`Login failed: ${body.message || "invalid credentials"}`), { _code: ERROR_CODES.ACCESS_DENIED });
+    throw new Error(`Login failed: ${body.message || "the Peplink rejected the username or password"}`);
   }
-  const cookies = res.headers.getSetCookie?.() || [];
-  const bauth = cookies.find((c) => c.startsWith("bauth=") || c.startsWith("PHPSESSID="));
-  if (!bauth) {
-    throw new Error(`Peplink login succeeded but no session cookie received. Admin access may be restricted by source IP.`);
+  const cookie = res.cookies.map((c) => c.split(";")[0]).join("; ");
+  if (!cookie) {
+    throw new Error("The Peplink accepted the login but gave no session. Admin access may be limited to certain IP addresses.");
   }
-  return bauth.split(";")[0];
+  return cookie;
+}
+
+// The router is polled every few seconds: keep one admin session instead of logging in
+// each time, and leave a rejected login alone for a while so the account isn't locked.
+const sessions = new Map();
+const rejectedLogins = new Map();
+const LOGIN_RETRY_MS = 5 * 60_000;
+
+function credsKey(ip, ...parts) {
+  return createHash("sha256").update(JSON.stringify([ip, ...parts])).digest("hex");
+}
+
+async function guardedLogin(key, login) {
+  const rejected = rejectedLogins.get(key);
+  if (rejected && Date.now() < rejected.until) throw new Error(rejected.message);
+  rejectedLogins.delete(key);
+  try {
+    return await login();
+  } catch (err) {
+    if (/login failed|api error 40[13]|returned 40[13]/i.test(err.message)) {
+      rejectedLogins.set(key, { until: Date.now() + LOGIN_RETRY_MS, message: err.message });
+    }
+    throw err;
+  }
 }
 
 async function getLocalToken(ip, clientId, clientSecret) {
@@ -227,6 +251,7 @@ async function getLocalToken(ip, clientId, clientSecret) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ clientId, clientSecret, scope: "api" }),
     timeout: DEFAULT_TIMEOUT,
+    device: true,
   });
   if (!data.response?.accessToken) {
     throw new Error("No access token in Peplink response");
@@ -235,17 +260,19 @@ async function getLocalToken(ip, clientId, clientSecret) {
 }
 
 function probeDeviceConnectivity(ip) {
-  return fetchWithTimeout(`https://${ip}/api/status.wan.connection`, {
+  return deviceFetch(`https://${ip}/api/status.wan.connection`, {
     method: "GET",
     timeout: 5000,
   }).then((res) => ({ reachable: true, status: res.status })).catch((err) => {
-    const msg = err?.message || "";
+    const msg = `${err?.code || ""} ${err?.message || ""}`.toLowerCase();
     if (msg.includes("econnrefused") || msg.includes("connection refused")) return { reachable: false, reason: "connection_refused" };
     if (msg.includes("timeout") || msg.includes("abort")) return { reachable: false, reason: "timeout" };
-    if (msg.includes("enotfound") || msg.includes("eaddrinfo")) return { reachable: false, reason: "unreachable" };
+    if (/enotfound|ehostunreach|enetunreach/.test(msg)) return { reachable: false, reason: "unreachable" };
     return { reachable: false, reason: "unknown", error: msg };
   });
 }
+
+const NO_LOGIN = "No Peplink login saved. Add it in Core Network → WAN Management → Connect.";
 
 function resolveSessionCreds(profile) {
   const u = profile.browserLogin?.username || "admin";
@@ -253,59 +280,103 @@ function resolveSessionCreds(profile) {
   return p ? { username: u, password: p } : null;
 }
 
+/** Runs `read(auth)` on the router, logging in again once if the kept session has expired. */
+async function withDeviceAuth(ip, profile, read) {
+  const { localClientId, localClientSecret } = profile.peplink || {};
+  const login = resolveSessionCreds(profile);
+  const useToken = !!(localClientId && localClientSecret);
+  if (!useToken && !login) throw new Error(NO_LOGIN);
+
+  const key = useToken
+    ? credsKey(ip, "token", localClientId, localClientSecret)
+    : credsKey(ip, "login", login.username, login.password);
+  const authenticate = () => guardedLogin(key, async () => (useToken
+    ? { query: `accessToken=${encodeURIComponent(await getLocalToken(ip, localClientId, localClientSecret))}`, headers: {} }
+    : { query: "", headers: cookieHeader(await sessionLogin(ip, login.username, login.password)) }));
+
+  const kept = sessions.get(key);
+  if (kept) {
+    try {
+      return await read(kept);
+    } catch (err) {
+      if (!/\b40[13]\b/.test(err.message)) throw err;
+      sessions.delete(key);
+    }
+  }
+  const auth = await authenticate();
+  const result = await read(auth);
+  sessions.set(key, auth);
+  return result;
+}
+
+/**
+ * Internet use right now, in Mbps: the sum of what the router reports for each client.
+ * The Peplink API has no per-WAN rate. Returns null when no client carries a speed.
+ */
+export function sumClientSpeeds(clientData) {
+  const speeds = (clientData?.response?.list || []).map((c) => c.speed).filter(Boolean);
+  if (!speeds.length) return null;
+  const total = (field) => Math.round(speeds.reduce((sum, s) => sum + (Number(s[field]) || 0), 0) / 100) / 10;
+  return { downloadMbps: total("download"), uploadMbps: total("upload") };
+}
+
+/** Adds what the WAN list itself doesn't carry: public IP and live throughput. */
+export function applyLiveReadings(normalized, { publicIp = null, traffic = null } = {}) {
+  const up = normalized.ports.filter((p) => ["wan", "cellular"].includes(p.meta?.type) && p.status === "up");
+  const active = [...up].sort((a, b) => (a.meta.wanPriority ?? 99) - (b.meta.wanPriority ?? 99))[0];
+  // This server's own public address belongs to the link in use, not to every link.
+  if (active && publicIp) active.meta.publicIp = publicIp;
+  // The router total is one link's traffic only while a single link is up.
+  if (traffic && up.length === 1) {
+    active.inMbps = traffic.downloadMbps;
+    active.outMbps = traffic.uploadMbps;
+    active.meta.trafficKnown = true;
+  }
+  normalized.routerMeta = { ...normalized.routerMeta, ...(traffic || { downloadMbps: null, uploadMbps: null }) };
+  return normalized;
+}
+
+const clientsByRouter = new Map();
+
+function rememberClients(ip, clientData) {
+  const list = clientData?.response?.list;
+  if (!Array.isArray(list)) return;
+  clientsByRouter.set(ip, list.filter((c) => c?.mac && c?.ip).map((c) => ({ mac: c.mac, ip: c.ip, name: c.name || null })));
+}
+
+/** Devices each router listed at its last poll: MAC, IP and the name they gave the router. */
+export function knownRouterClients() {
+  return [...clientsByRouter.values()].flat();
+}
+
 async function pollLocalDevice(ip, profile) {
-  const sessionCreds = resolveSessionCreds(profile);
-  const tokenCreds = profile.peplink?.localClientId && profile.peplink?.localClientSecret
-    ? { clientId: profile.peplink.localClientId, clientSecret: profile.peplink.localClientSecret }
-    : null;
+  const [wanResult, fwResult, sysResult, clientResult] = await withDeviceAuth(ip, profile, (auth) => {
+    const get = (path, query = "") => {
+      const qs = [query, auth.query].filter(Boolean).join("&");
+      return fetchJson(`https://${ip}/api/${path}${qs ? `?${qs}` : ""}`, { headers: auth.headers, timeout: DEFAULT_TIMEOUT, device: true });
+    };
+    return Promise.all([
+      get("status.wan.connection"),
+      get("info.firmware").catch(() => null),
+      get("status.system.info").catch(() => null),
+      get("status.client", "activeOnly=yes&outputWeight=full").catch(() => null),
+    ]);
+  });
 
-  if (!sessionCreds && !tokenCreds) {
-    throw new Error("No Peplink credentials configured. Provide browser login credentials or API client ID/secret.");
-  }
-
-  let authCookie = null;
-  let authToken = null;
-
-  if (tokenCreds) {
-    try {
-      authToken = await getLocalToken(ip, tokenCreds.clientId, tokenCreds.clientSecret);
-    } catch (err) {
-      if (!sessionCreds) throw err;
-    }
-  }
-
-  if (!authToken && sessionCreds) {
-    try {
-      authCookie = await sessionLogin(ip, sessionCreds.username, sessionCreds.password);
-    } catch (err) {
-      if (tokenCreds) throw err;
-      throw err;
-    }
-  }
-
-  const base = `https://${ip}`;
-  const authSuffix = authCookie ? "" : `?accessToken=${encodeURIComponent(authToken)}`;
-  const reqHeaders = authCookie ? cookieHeader(authCookie) : {};
-
-  const [wanResult, fwResult, sysResult] = await Promise.all([
-    fetchJson(`${base}/api/status.wan.connection${authSuffix}`, { headers: reqHeaders, timeout: DEFAULT_TIMEOUT }),
-    fetchJson(`${base}/api/info.firmware${authSuffix}`, { headers: reqHeaders, timeout: DEFAULT_TIMEOUT }).catch(() => null),
-    fetchJson(`${base}/api/status.system.info${authSuffix}`, { headers: reqHeaders, timeout: DEFAULT_TIMEOUT }).catch(() => null),
-  ]);
+  rememberClients(ip, clientResult);
 
   const gateway = extractActiveGateway(wanResult);
   const [publicIp, gatewayPingMs] = await Promise.all([
-    fetchPublicIp().catch(() => null),
-    gateway ? pingLatency(gateway) : Promise.resolve(null),
+    fetchPublicIp(),
+    gateway ? pingLatency(gateway) : null,
   ]);
 
-  const normalized = normalizePeplinkResponse(wanResult, fwResult, sysResult);
-
+  const normalized = applyLiveReadings(normalizePeplinkResponse(wanResult, fwResult, sysResult), {
+    publicIp,
+    traffic: sumClientSpeeds(clientResult),
+  });
   for (const port of normalized.ports) {
-    if (port.meta?.type === "wan" && port.status === "up") {
-      if (publicIp) port.meta.publicIp = publicIp;
-      if (gatewayPingMs != null) port.meta.latencyMs = gatewayPingMs;
-    }
+    if (gatewayPingMs != null && port.meta?.gateway === gateway) port.meta.latencyMs = gatewayPingMs;
   }
 
   return {
@@ -318,11 +389,17 @@ async function pollLocalDevice(ip, profile) {
   };
 }
 
-function fetchPublicIp() {
-  return fetchWithTimeout("https://api.ipify.org?format=json", { timeout: 5000 })
-    .then((r) => r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)))
-    .then((d) => d.ip || null)
+const PUBLIC_IP_TTL_MS = 5 * 60_000;
+let publicIpCache = { ip: null, at: 0 };
+
+async function fetchPublicIp() {
+  if (Date.now() - publicIpCache.at < PUBLIC_IP_TTL_MS) return publicIpCache.ip;
+  const ip = await fetchWithTimeout("https://api.ipify.org?format=json", { timeout: 5000 })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((d) => d?.ip || null)
     .catch(() => null);
+  publicIpCache = { ip, at: Date.now() };
+  return ip;
 }
 
 function extractActiveGateway(wanData) {
@@ -336,14 +413,12 @@ function extractActiveGateway(wanData) {
 }
 
 function pingLatency(host) {
-  try {
-    const out = execFileSync("ping", ["-c", "2", "-W", "2", host], { timeout: 5000, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-    const m = out.match(/min\/avg\/max\/(?:mdev|stddev)\s*=\s*[\d.]+\/([\d.]+)/);
-    if (m) return Promise.resolve(Math.round(parseFloat(m[1])));
-    const avg = out.match(/round-trip\s*(?:min\s+)?(?:avg\s+)?(?:max\s+)?\s*=\s*[\d.]+\/([\d.]+)/);
-    if (avg) return Promise.resolve(Math.round(parseFloat(avg[1])));
-  } catch { /* */ }
-  return Promise.resolve(null);
+  return new Promise((resolve) => {
+    execFile("ping", ["-c", "2", "-W", "2", host], { timeout: 5000 }, (_err, out) => {
+      const m = String(out || "").match(/=\s*[\d.]+\/([\d.]+)/);
+      resolve(m ? Math.round(parseFloat(m[1])) : null);
+    });
+  });
 }
 
 async function pollIncontrolDevice(profile, globalCreds) {
@@ -398,67 +473,6 @@ function normalizeIncontrolStatus(data) {
   };
 }
 
-async function pollLocalSpeedTest(ip, profile, wanIndex) {
-  const sessionCreds = resolveSessionCreds(profile);
-  const tokenCreds = profile.peplink?.localClientId && profile.peplink?.localClientSecret
-    ? { clientId: profile.peplink.localClientId, clientSecret: profile.peplink.localClientSecret }
-    : null;
-
-  if (!sessionCreds && !tokenCreds) {
-    throw new Error("On-device API credentials required for speed test");
-  }
-
-  let authCookie = null;
-  let authToken = null;
-
-  if (tokenCreds) {
-    try {
-      authToken = await getLocalToken(ip, tokenCreds.clientId, tokenCreds.clientSecret);
-    } catch (err) {
-      if (!sessionCreds) throw err;
-    }
-  }
-
-  if (!authToken && sessionCreds) {
-    try {
-      authCookie = await sessionLogin(ip, sessionCreds.username, sessionCreds.password);
-    } catch (err) {
-      if (tokenCreds) throw err;
-      throw err;
-    }
-  }
-
-  const base = `https://${ip}`;
-  const authSuffix = authCookie ? "" : `?accessToken=${encodeURIComponent(authToken)}`;
-  const reqHeaders = authCookie ? cookieHeader(authCookie) : {};
-
-  const res = await fetchWithTimeout(`${base}/api/cmd.speedtest${authSuffix}`, {
-    method: "POST",
-    headers: { Accept: "application/json", "Content-Type": "application/json", ...reqHeaders },
-    body: JSON.stringify({ wan: wanIndex }),
-    timeout: 30000,
-  });
-  if (!res.ok) {
-    const text = await res.text().catch(() => "");
-    throw new Error(`Speed test failed (${res.status}): ${text.slice(0, 160)}`);
-  }
-  const data = await res.json();
-  if (data.stat === "fail") {
-    throw new Error(`Speed test failed: ${data.message || "unknown error"}`);
-  }
-  const result = data.response || data;
-  return {
-    success: true,
-    downloadMbps: Number(result.download || result.down || 0),
-    uploadMbps: Number(result.upload || result.up || 0),
-    latencyMs: Number(result.latency || result.ping || 0) || null,
-    jitterMs: Number(result.jitter) || null,
-    server: result.server || "Peplink speed test",
-    source: "peplink-local",
-    testedAt: new Date().toISOString(),
-  };
-}
-
 export class PeplinkRouterAdapter extends RouterAdapter {
   constructor() {
     super("peplink", "Peplink");
@@ -483,52 +497,30 @@ export class PeplinkRouterAdapter extends RouterAdapter {
     return probeDeviceConnectivity(ip);
   }
 
+  /** Live status, or an error saying why there is none. Sample data only when forced. */
   async pollStatus(profile, opts = {}) {
-    return this.withRetry(async (attempt) => {
+    return this.withRetry(async () => {
       const { ip, equipment, forceMock, globalRouterCreds } = opts;
-      const model = equipment?.model || "";
       const pep = profile.peplink || {};
       const mode = pep.mode || "auto";
 
       if (forceMock || process.env.PEPLINK_USE_MOCK === "1") {
-        return buildMockPoll(model, ip);
+        return buildMockPoll(equipment?.model || "", ip);
       }
 
-      if (attempt === 0 && mode !== "incontrol") {
-        const probe = await probeDeviceConnectivity(ip);
-        if (!probe.reachable && mode === "local") {
-          throw Object.assign(new Error(`Device at ${ip} is not reachable: ${probe.reason}`), { _code: ERROR_CODES.DEVICE_OFFLINE });
-        }
-        if (!probe.reachable) {
-          return buildMockPoll(model, ip);
-        }
-      }
-
-      const tryLocal = mode === "local" || mode === "auto";
-      const tryIncontrol = mode === "incontrol" || mode === "auto";
-
-      if (tryLocal && ip) {
-        const hasSessionCreds = !!resolveSessionCreds(profile);
-        const hasTokenCreds = !!(pep.localClientId && pep.localClientSecret);
-        if (hasSessionCreds || hasTokenCreds) {
-          try {
-            return await pollLocalDevice(ip, profile);
-          } catch (err) {
-            const classified = this.classifyError(err);
-            if (classified === ERROR_CODES.ACCESS_DENIED) {
-              if (mode === "local") throw err;
-              return buildMockPoll(model, ip);
-            }
-            if (mode === "local") throw err;
-          }
+      let localError = null;
+      if (mode !== "incontrol") {
+        try {
+          if (!ip) throw new Error("The router has no IP address in Equipment");
+          return await pollLocalDevice(ip, profile);
+        } catch (err) {
+          localError = err;
         }
       }
-
-      if (tryIncontrol && pep.deviceId) {
-        return await pollIncontrolDevice(profile, globalRouterCreds);
+      if (mode === "incontrol" || (mode === "auto" && pep.deviceId)) {
+        return pollIncontrolDevice(profile, globalRouterCreds);
       }
-
-      return buildMockPoll(model, ip);
+      throw localError;
     }, { retries: 1 });
   }
 
@@ -567,30 +559,13 @@ export class PeplinkRouterAdapter extends RouterAdapter {
     }
   }
 
-  async runSpeedTest(profile, opts = {}) {
-    const { ip, equipment, wanIndex = 1, portName = "", forceMock } = opts;
-
-    if (forceMock || process.env.PEPLINK_USE_MOCK === "1" || process.env.WAN_SPEEDTEST_MOCK === "1") {
+  async runSpeedTest(_profile, opts = {}) {
+    if (opts.forceMock || process.env.PEPLINK_USE_MOCK === "1" || process.env.WAN_SPEEDTEST_MOCK === "1") {
       await simulateSpeedTestLatency();
-      return runMockSpeedTest(portName);
+      return runMockSpeedTest(opts.portName || "");
     }
-
-    if (ip) {
-      const hasSessionCreds = !!resolveSessionCreds(profile);
-      const hasTokenCreds = !!(profile.peplink?.localClientId && profile.peplink?.localClientSecret);
-      if (hasSessionCreds || hasTokenCreds) {
-        try {
-          return await pollLocalSpeedTest(ip, profile, wanIndex);
-        } catch (err) {
-          if (profile.peplink?.mode === "local") throw err;
-        }
-      }
-    }
-
-    await simulateSpeedTestLatency();
-    const mock = buildMockPoll(equipment?.model, ip);
-    const port = mock.ports?.find((p) => p.index === wanIndex) || mock.ports?.[0];
-    return runMockSpeedTest(port?.name || portName);
+    // The Peplink API documents no speed test, so don't send the router an unknown command.
+    throw new Error("Peplink has no remote speed test. Run it from the router's own web page.");
   }
 }
 

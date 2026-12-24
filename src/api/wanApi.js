@@ -33,18 +33,14 @@ export async function runWanSpeedTest({ profileId, portIndex, portName }) {
   }
   if (isMockServer) {
     const base = getMockAppApiBase();
-    try {
-      const res = await fetch(`${base}/functions/wanSpeedTest`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...getMockAuthHeaders() },
-        body: JSON.stringify({ profileId, portIndex, portName }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok) return data;
-    } catch {
-      /* fall through to local mock */
-    }
-    return localMockSpeedTest(portName);
+    const res = await fetch(`${base}/functions/wanSpeedTest`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...getMockAuthHeaders() },
+      body: JSON.stringify({ profileId, portIndex, portName }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || "Speed test failed");
+    return data;
   }
 
   const res = await base44.functions.invoke("wanSpeedTest", {

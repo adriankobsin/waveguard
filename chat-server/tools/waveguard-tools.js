@@ -1,16 +1,20 @@
-const MOCK_SERVER = 'http://localhost:3002';
 const APP_ID = 'mock-app';
 
+// Read at call time: the server sets these when it starts.
+const apiBase = () => process.env.WAVEGUARD_API_URL || 'http://localhost:3002';
+const authHeaders = () =>
+  process.env.WAVEGUARD_INTERNAL_TOKEN ? { Authorization: `Bearer ${process.env.WAVEGUARD_INTERNAL_TOKEN}` } : {};
+
 async function get(path) {
-  const res = await fetch(`${MOCK_SERVER}/api/apps/${APP_ID}${path}`);
+  const res = await fetch(`${apiBase()}/api/apps/${APP_ID}${path}`, { headers: authHeaders() });
   if (!res.ok) throw new Error(`WaveGuard API ${path}: ${res.status}`);
   return res.json();
 }
 
 async function post(path, body) {
-  const res = await fetch(`${MOCK_SERVER}/api/apps/${APP_ID}${path}`, {
+  const res = await fetch(`${apiBase()}/api/apps/${APP_ID}${path}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify(body || {}),
   });
   if (!res.ok) throw new Error(`WaveGuard API POST ${path}: ${res.status}`);
@@ -18,6 +22,13 @@ async function post(path, body) {
 }
 
 export const waveguardTools = {
+  /** Live picture from the ping checks: answering, silent, longest down, internet. */
+  get_network_summary: async () => {
+    const res = await fetch(`${apiBase()}/api/dashboard/summary`, { headers: authHeaders() });
+    if (!res.ok) throw new Error(`WaveGuard API /api/dashboard/summary: ${res.status}`);
+    return res.json();
+  },
+
   list_equipment: async () => {
     const data = await get('/entities/Equipment');
     return (data || []).map(e => ({
