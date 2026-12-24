@@ -119,6 +119,8 @@ export function buildLiveSeries(db, getSettingValue, { minutes = 60, now = Date.
   const live = { inMbps: 0, outMbps: 0, switches: 0 };
   for (const p of profiles) {
     if (p?.enabled === false) continue;
+    // The WAN router's traffic already passed through the switches.
+    if (["peplink-local", "peplink-incontrol"].includes(p?.lastPoll?.source)) continue;
     const seen = new Map();
     for (const sample of p?.lastPoll?.trafficHistory || []) {
       const t = Date.parse(sample.at);

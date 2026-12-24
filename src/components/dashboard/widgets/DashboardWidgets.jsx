@@ -346,31 +346,39 @@ export function CategoriesWidget() {
 
 export function WanStatusWidget() {
   const { snapshot } = useSystemData();
+  // The server's own ping to the internet: known even when the router can't be read.
+  const internet = useDashboardSummary()?.wan;
   const wan = snapshot?.wan;
   const configured = !!wan?.configured;
-  const pulseStatus = configured ? (wan.status || "offline") : "offline";
-  const downloadMbps = configured ? (wan.downloadMbps ?? 0) : 0;
-  const uploadMbps = configured ? (wan.uploadMbps ?? 0) : 0;
-  const latencyMs = wan?.selected?.latencyMs ?? null;
+  const link = wan?.selected;
+  const live = configured && !wan.setupIssue;
+  const internetStatus = internet?.status === "up" ? "online" : internet?.status === "down" ? "offline" : "unknown";
+  const pulseStatus = live ? wan.status || "unknown" : internetStatus;
+  const latencyMs = internet?.status === "up" && internet.lastMs != null
+    ? Math.round(internet.lastMs)
+    : link?.latencyMs ?? null;
+  // The router's total when the traffic of this one link isn't known.
+  const linkTraffic = link?.downloadMbps != null;
+  const downloadMbps = live ? link?.downloadMbps ?? link?.routerDownloadMbps : null;
+  const uploadMbps = live ? link?.uploadMbps ?? link?.routerUploadMbps : null;
+  const showsTotal = live && !linkTraffic && downloadMbps != null;
+  const speed = (mbps) => (mbps == null ? "—" : Number(mbps).toFixed(1));
 
-  const rows = configured
-    ? [
-        { label: "Provider", value: wan.isp || wan.selected?.isp || "—" },
-        { label: "Public IP", value: wan.publicIp || wan.selected?.publicIp || "—", mono: true },
-        {
-          label: "Latency",
-          value: latencyMs != null ? `${latencyMs} ms` : "—",
-          good: latencyMs != null && latencyMs < 100,
-        },
-        { label: "Link", value: wan.name || wan.selected?.name || "—" },
-        { label: "Router", value: wan.routerName || wan.selected?.routerName || "—" },
-      ]
-    : [
-        { label: "Provider", value: "Not configured" },
-        { label: "Public IP", value: "—", mono: true },
-        { label: "Latency", value: "—" },
-        { label: "Status", value: "No WAN link configured" },
-      ];
+  const rows = [
+    ...(live
+      ? [
+          { label: "Provider", value: wan.isp || "—" },
+          { label: "Public IP", value: wan.publicIp || "—", mono: true },
+        ]
+      : [{ label: "Internet", value: { online: "Connected", offline: "Not reachable", unknown: "Checking…" }[internetStatus] }]),
+    {
+      label: "Latency",
+      value: latencyMs != null ? `${latencyMs} ms` : "—",
+      good: latencyMs != null && latencyMs < 100,
+    },
+    ...(live ? [{ label: "Link", value: wan.name || "—" }] : []),
+    { label: "Router", value: configured ? wan.routerName || "—" : "Not set up" },
+  ];
 
   return (
     <Card>
@@ -389,16 +397,23 @@ export function WanStatusWidget() {
               </span>
             </div>
           ))}
+          {!live && (
+            <p className="text-[11px] leading-snug text-muted-foreground">
+              {wan?.setupIssue || "No WAN router chosen yet."}{" "}
+              <Link to="/snmp?tab=wan" className="widget-no-drag text-primary hover:underline">Set up router</Link>
+            </p>
+          )}
+          {showsTotal && <p className="text-[11px] text-muted-foreground">Speeds are the total for all links.</p>}
         </div>
         <div className="grid grid-cols-2 gap-2">
           <div className="rounded-lg p-3 text-center bg-primary/10 border border-primary/20">
             <ArrowDownToLine size={11} className="text-primary mx-auto mb-1" />
-            <p className="text-base font-bold text-primary">{downloadMbps.toFixed(1)}</p>
+            <p className="text-base font-bold text-primary">{speed(downloadMbps)}</p>
             <p className="text-[9px] text-muted-foreground uppercase tracking-wider">Mbps ↓</p>
           </div>
           <div className="rounded-lg p-3 text-center bg-cyan-500/10 border border-cyan-500/20">
             <ArrowUpFromLine size={11} className="text-cyan-400 mx-auto mb-1" />
-            <p className="text-base font-bold text-cyan-400">{uploadMbps.toFixed(1)}</p>
+            <p className="text-base font-bold text-cyan-400">{speed(uploadMbps)}</p>
             <p className="text-[9px] text-muted-foreground uppercase tracking-wider">Mbps ↑</p>
           </div>
         </div>

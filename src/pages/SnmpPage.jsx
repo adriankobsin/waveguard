@@ -58,6 +58,7 @@ import SnmpPlatformSettings from "@/components/snmp/SnmpPlatformSettings";
 import SnmpAddSwitchModal from "@/components/snmp/SnmpAddSwitchModal";
 import SnmpSwitchSettingsDrawer from "@/components/snmp/SnmpSwitchSettingsDrawer";
 import SnmpWanManagementPanel from "@/components/snmp/SnmpWanManagementPanel";
+import WanRouterConnectModal from "@/components/snmp/WanRouterConnectModal";
 import { loadWanManagement, saveWanManagement } from "@/api/wanManagementApi";
 import { DEFAULT_WAN_MANAGEMENT } from "@/lib/wan/wanManagementSettings";
 import SwitchesAndWirelessTab from "@/components/snmp/SwitchesAndWirelessTab";
@@ -107,17 +108,14 @@ export default function SnmpPage() {
   const [globalDraft, setGlobalDraft] = useState(DEFAULT_SNMP_GLOBAL);
   const [wanManagement, setWanManagement] = useState(DEFAULT_WAN_MANAGEMENT);
   const [pollingRouterId, setPollingRouterId] = useState(null);
+  const [connectRouterId, setConnectRouterId] = useState(null);
   const pollInFlight = useRef(false);
-  const profileCountRef = useRef(0);
+  const loadedOnce = useRef(false);
 
   const discovery = useMemo(
     () => loadDiscoverySettingsLocal() || DEFAULT_DISCOVERY_SETTINGS,
     []
   );
-
-  useEffect(() => {
-    profileCountRef.current = state.profiles.length;
-  }, [state.profiles.length]);
 
   useEffect(() => {
     const q = resolveTab(searchParams.get("tab"));
@@ -137,7 +135,7 @@ export default function SnmpPage() {
   );
 
   const load = useCallback(async () => {
-    const showFullPageLoader = profileCountRef.current === 0;
+    const showFullPageLoader = !loadedOnce.current;
     if (showFullPageLoader) setLoading(true);
     try {
       const [swState, eq, wanMgmt] = await Promise.all([
@@ -151,6 +149,7 @@ export default function SnmpPage() {
       setEquipment(eq);
       setWanManagement(wanMgmt || DEFAULT_WAN_MANAGEMENT);
       setSelectedId((id) => id || swState.profiles?.[0]?.id || null);
+      loadedOnce.current = true;
     } catch (err) {
       toast.error(err.message || "Failed to load Core Network");
     } finally {
@@ -441,6 +440,39 @@ export default function SnmpPage() {
     pollRouterForWan(profileIdForEquipment(eq.id)).catch(() => {});
   };
 
+  /** Save a WAN router's address and login, then read it once; throws when it can't be read. */
+  const handleConnectWanRouter = async (eq, { ip, username, password }) => {
+    if (ip !== getEquipmentIp(eq)) await updateEquipment(eq.id, { ip });
+    const nextEq = { ...eq, ip };
+    setEquipment((prev) => prev.map((e) => (e.id === eq.id ? nextEq : e)));
+    const existing = state.profiles.find((p) => p.equipmentId === eq.id);
+    const base = existing || buildFleetProfileForEquipment(nextEq, { forceWanRouter: true });
+    const profile = {
+      ...base,
+      enabled: true,
+      deviceRole: "wan_router",
+      browserLogin: {
+        ...base.browserLogin,
+        loginUrl: `https://${ip}/`,
+        username,
+        password: password || base.browserLogin?.password || "",
+      },
+    };
+    await persistProfiles(
+      existing
+        ? state.profiles.map((p) => (p.id === existing.id ? profile : p))
+        : [...state.profiles, profile]
+    );
+    const res = await pollSwitch(eq.id);
+    if (res.profile) {
+      setState((prev) => ({
+        ...prev,
+        profiles: prev.profiles.map((p) => (p.id === res.profile.id ? res.profile : p)),
+      }));
+    }
+    if (res.error) throw new Error(res.error);
+  };
+
   const handleUnassignWanRouter = async (equipmentId) => {
     if (!equipmentId) return;
     const nextWan = {
@@ -466,7 +498,8 @@ export default function SnmpPage() {
           ...prev,
           profiles: prev.profiles.map((p) => (p.id === res.profile.id ? res.profile : p)),
         }));
-        toast.success("WAN router polled successfully");
+        if (res.error) toast.error(res.error);
+        else toast.success("WAN router polled successfully");
       }
     } catch (err) {
       toast.error(err.message || "Poll failed");
@@ -613,6 +646,7 @@ export default function SnmpPage() {
               onAssignRouter={handleAssignWanRouter}
               onUnassignRouter={handleUnassignWanRouter}
               onPollRouter={pollRouterForWan}
+              onConnectRouter={setConnectRouterId}
               pollingRouterId={pollingRouterId}
               onSelectRouter={goToRouter}
             />
@@ -702,6 +736,7 @@ export default function SnmpPage() {
               onAssignRouter={handleAssignWanRouter}
               onUnassignRouter={handleUnassignWanRouter}
               onPollRouter={pollRouterForWan}
+              onConnectRouter={setConnectRouterId}
               pollingRouterId={pollingRouterId}
               onSelectRouter={goToRouter}
             />
@@ -721,6 +756,15 @@ export default function SnmpPage() {
             />
           </TabsContent>
         </Tabs>
+      )}
+
+      {connectRouterId && equipment.some((e) => e.id === connectRouterId) && (
+        <WanRouterConnectModal
+          equipment={equipment.find((e) => e.id === connectRouterId)}
+          profile={state.profiles.find((p) => p.equipmentId === connectRouterId)}
+          onConnect={handleConnectWanRouter}
+          onClose={() => setConnectRouterId(null)}
+        />
       )}
 
       {showAdd && (

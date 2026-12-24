@@ -1,5 +1,6 @@
 import { useState } from "react";
 import {
+  Plug,
   RefreshCw,
   Gauge,
   Pencil,
@@ -41,6 +42,7 @@ export default function WanRouterDetailPanel({
   testingKey,
   pollingRouterId,
   onPollRouter,
+  onConnectRouter,
   onSetDefault,
   onSpeedTest,
   onEditLink,
@@ -77,7 +79,19 @@ export default function WanRouterDetailPanel({
           </div>
         </div>
         <div className="flex items-center gap-2 flex-shrink-0">
-          {group.profileId && onPollRouter && (
+          {group.equipmentId && onConnectRouter && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onConnectRouter(group.equipmentId);
+              }}
+              className="flex items-center gap-1.5 text-xs border border-border rounded-lg px-2.5 py-1.5 hover:border-primary/40 bg-background"
+            >
+              <Plug size={12} /> Connect
+            </button>
+          )}
+          {profile && onPollRouter && (
             <button
               type="button"
               onClick={(e) => {
@@ -134,7 +148,7 @@ export default function WanRouterDetailPanel({
                         </span>
                       )}
                       {link.synthetic && (
-                        <span className="text-[10px] text-amber-500">Preview</span>
+                        <span className="text-[10px] text-amber-500">No data yet</span>
                       )}
                     </div>
 

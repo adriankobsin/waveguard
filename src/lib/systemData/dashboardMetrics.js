@@ -78,7 +78,10 @@ function sumPortRates(profile) {
  */
 export function buildTrafficSeries(snmpSwitches, now = Date.now()) {
   const buckets = hourBuckets(now);
-  const profiles = (snmpSwitches?.profiles || []).filter((p) => p && p.enabled !== false);
+  // The WAN router's traffic already passed through the switches; don't count it twice.
+  const profiles = (snmpSwitches?.profiles || []).filter(
+    (p) => p && p.enabled !== false && !["peplink-local", "peplink-incontrol"].includes(p.lastPoll?.source)
+  );
   const latestBySwitch = new Map();
 
   for (const profile of profiles) {

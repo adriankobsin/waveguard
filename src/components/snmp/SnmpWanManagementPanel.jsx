@@ -41,6 +41,7 @@ export default function SnmpWanManagementPanel({
   onAssignRouter,
   onUnassignRouter,
   onPollRouter,
+  onConnectRouter,
   pollingRouterId,
 }) {
   const [editLink, setEditLink] = useState(null);
@@ -335,7 +336,7 @@ export default function SnmpWanManagementPanel({
 
       {wan.synthetic && (
         <div className="rounded-xl border border-amber-500/25 bg-amber-500/10 px-4 py-3 text-sm text-amber-700 dark:text-amber-300">
-          Preview data — poll an assigned router below to capture live readings.
+          {wan.links.find((l) => l.setupIssue)?.setupIssue} Press Connect on the router below to enter its IP address and login.
         </div>
       )}
 
@@ -361,6 +362,7 @@ export default function SnmpWanManagementPanel({
                 testingKey={testingKey}
                 pollingRouterId={pollingRouterId}
                 onPollRouter={onPollRouter}
+                onConnectRouter={onConnectRouter}
                 onSetDefault={handleSetDefault}
                 onSpeedTest={handleSpeedTest}
                 onEditLink={openEditor}

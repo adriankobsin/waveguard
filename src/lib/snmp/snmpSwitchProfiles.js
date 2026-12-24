@@ -448,6 +448,29 @@ export function appendTrafficHourly(lastPoll, inMbps, outMbps, now = Date.now())
   return rows.sort((a, b) => a.hourStart - b.hourStart).slice(-24);
 }
 
+/** True when the poll carries the device's own interface list, not one laid out on a chassis. */
+export function hasRealInterfaces(poll) {
+  return ["cisco-ssh", "peplink-local", "peplink-incontrol"].includes(poll?.source) && (poll.ports || []).length > 0;
+}
+
+/**
+ * Store poll results in the state as it is now. A round of polls takes many seconds, so
+ * writing back the state read at its start would undo anything saved in the meantime
+ * (a new router, its login, an overview selection).
+ */
+export function applyPollResults(currentState, polledProfiles) {
+  const byId = new Map(polledProfiles.map((p) => [p.id, p]));
+  return {
+    ...currentState,
+    profiles: currentState.profiles.map((p) => {
+      const polled = byId.get(p.id);
+      if (!polled) return p;
+      const { lastPollAt, lastPollError, lastPoll, counterSnapshot } = polled;
+      return { ...p, lastPollAt, lastPollError, lastPoll, counterSnapshot };
+    }),
+  };
+}
+
 export function mergePollIntoProfile(profile, pollResult, options = {}) {
   const equipment = options.equipment;
   const chassis = resolveDeviceChassis(equipment, profile);
@@ -457,9 +480,12 @@ export function mergePollIntoProfile(profile, pollResult, options = {}) {
     profile.portCount;
   // Cisco SSH polls return the real interface list. Keep all of it: a stack
   // has more ports than one chassis, and trimming to one chassis loses members.
-  const realInterfaces = pollResult.source === "cisco-ssh" && (pollResult.ports || []).length > 0;
+  // A Peplink likewise reports its own WAN names, which a chassis drawing would replace.
+  const realInterfaces = hasRealInterfaces(pollResult);
   const rawPorts = mapPollToUiPorts(pollResult.ports, realInterfaces ? null : effectiveCount);
-  const ports = chassis && !realInterfaces ? deployPortsOnDevice(rawPorts, chassis) : rawPorts;
+  // A router that could not be read has no known ports; don't draw empty ones as links.
+  const unread = pollResult.source === "peplink-error";
+  const ports = chassis && !realInterfaces && !unread ? deployPortsOnDevice(rawPorts, chassis) : rawPorts;
   const totalIn = ports.filter((p) => !p.slotEmpty).reduce((s, p) => s + (p.inMbps || 0), 0);
   const totalOut = ports.filter((p) => !p.slotEmpty).reduce((s, p) => s + (p.outMbps || 0), 0);
   // Keep at least an hour of 30-second samples for the dashboard's live chart.

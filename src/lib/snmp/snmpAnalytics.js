@@ -1,4 +1,4 @@
-import { getEquipmentIp, resolveDeviceChassis, deployPortsOnDevice } from "@/lib/snmp/snmpSwitchProfiles";
+import { getEquipmentIp, resolveDeviceChassis, deployPortsOnDevice, hasRealInterfaces } from "@/lib/snmp/snmpSwitchProfiles";
 import { resolveEquipmentModelString } from "@/lib/snmp/networkDeviceCatalog";
 import { DEVICE_ROLE_LABELS } from "@/lib/integrations/vendorRegistry";
 import { buildConnectionsFleetView } from "@/lib/snmp/connectionMapView";
@@ -135,7 +135,8 @@ export function enrichProfiles(profiles, equipmentById) {
     const eq = equipmentById.get(p.equipmentId);
     const polled = p.lastPoll?.ports || [];
     const chassis = resolveDeviceChassis(eq, p);
-    const ports = chassis
+    const ownPorts = p.integrationVendor === "peplink" && hasRealInterfaces(p.lastPoll);
+    const ports = chassis && !ownPorts
       ? deployPortsOnDevice(polled, chassis)
       : polled.length
         ? polled

@@ -22,6 +22,7 @@ import {
   normalizeSnmpSwitchesState,
   normalizeSnmpSwitchProfile,
   mergePollIntoProfile,
+  applyPollResults,
   buildConnectionMap,
   portCountFromModel,
   buildDefaultProfileFields,
@@ -32,7 +33,6 @@ import {
   CREDENTIALS_VAULT_KEY,
   normalizeCredentialsVault,
 } from "../src/lib/credentials/credentialsVault.js";
-import { mergePeplinkIntoPoll, buildMockPeplinkPoll } from "../src/lib/integrations/peplink/peplinkAdapter.js";
 import { peplinkRouterAdapter } from "../scanner/integrations/routers/peplinkRouter.js";
 import { ciscoRouterAdapter } from "../scanner/integrations/routers/ciscoRouterAdapter.js";
 import { genericRouterAdapter } from "../scanner/integrations/routers/genericRouterAdapter.js";
@@ -1058,6 +1058,10 @@ function saveSnmpSwitchesState(state) {
   return normalized;
 }
 
+function savePollResults(polledProfiles) {
+  return saveSnmpSwitchesState(applyPollResults(getSnmpSwitchesState(), polledProfiles));
+}
+
 function syncProfileEquipmentLocation(profile) {
   const eq = db.equipment.find((e) => e.id === profile.equipmentId);
   if (!eq) return;
@@ -1125,25 +1129,26 @@ async function pollProfileAndSave(profile) {
   }
   const eq = db.equipment.find((e) => e.id === profile.equipmentId);
   const disc = getDiscoverySettings();
-  let poll = await pollSwitchPorts(opts.ip, opts);
-
   const usePeplink =
     profile.pollMethod === "peplink_hybrid" || profile.integrationVendor === "peplink";
+  let poll;
   if (usePeplink) {
     try {
-      const result = await peplinkRouterAdapter.pollStatus(profile, {
+      poll = await peplinkRouterAdapter.pollStatus(profile, {
         ip: opts.ip,
         equipment: eq,
         forceMock: process.env.PEPLINK_USE_MOCK === "1",
         globalRouterCreds: getPeplinkCredentials(),
       });
-      poll = mergePeplinkIntoPoll(poll, result);
     } catch (err) {
-      console.warn("[pollProfileAndSave] Peplink enrich failed:", err.message);
-      if (!poll?.ports?.length) {
-        poll = { ...poll, error: err.message };
-      }
+      // SNMP is the fallback, but only a real answer: pollSwitchPorts invents ports when there is none.
+      const snmp = profile.snmpCommunity ? await pollSwitchPorts(opts.ip, opts) : null;
+      poll = snmp?.source === "snmp" && snmp.ports.length
+        ? snmp
+        : { ports: [], polledAt: new Date().toISOString(), source: "peplink-error", error: err.message };
     }
+  } else {
+    poll = await pollSwitchPorts(opts.ip, opts);
   }
 
   const useCisco =
@@ -1200,9 +1205,7 @@ app.post("/api/apps/:appId/functions/snmpPollSwitch", async (req, res) => {
       return res.status(404).json({ success: false, error: "Managed switch profile not found" });
     }
     const { profile: updated, poll, error } = await pollProfileAndSave(profile);
-    const idx = state.profiles.findIndex((p) => p.id === updated.id);
-    if (idx >= 0) state.profiles[idx] = updated;
-    saveSnmpSwitchesState(state);
+    savePollResults([updated]);
     res.json({
       success: true,
       profile: updated,
@@ -1222,10 +1225,10 @@ app.post("/api/apps/:appId/functions/snmpPollAll", async (_req, res) => {
     const state = getSnmpSwitchesState();
     const enabled = state.profiles.filter((p) => p.enabled !== false);
     const pollResults = [];
+    const polled = [];
     for (const profile of enabled) {
       const { profile: updated, poll, error } = await pollProfileAndSave(profile);
-      const idx = state.profiles.findIndex((p) => p.id === updated.id);
-      if (idx >= 0) state.profiles[idx] = updated;
+      polled.push(updated);
       const eq = db.equipment.find((e) => e.id === profile.equipmentId);
       if (poll) {
         pollResults.push({
@@ -1240,11 +1243,11 @@ app.post("/api/apps/:appId/functions/snmpPollAll", async (_req, res) => {
         });
       }
     }
-    saveSnmpSwitchesState(state);
+    const saved = savePollResults(polled);
     const aggregate = buildPollAllResponse(pollResults);
     res.json({
       ...aggregate,
-      profiles: state.profiles,
+      profiles: saved.profiles,
       snmpWalkAvailable: await isSnmpWalkAvailable(),
     });
   } catch (err) {
@@ -2724,9 +2727,7 @@ app.post("/api/apps/:appId/functions/snmpTestInterface", async (req, res) => {
         p.index === Number(ifIndex) ? { ...p, ...result.port, status: result.port.status } : p
       );
       profile.lastPoll = { ...profile.lastPoll, ports };
-      const idx = state.profiles.findIndex((p) => p.id === profile.id);
-      if (idx >= 0) state.profiles[idx] = profile;
-      saveSnmpSwitchesState(state);
+      savePollResults([profile]);
     }
     res.json({ ...result, snmpWalkAvailable: await isSnmpWalkAvailable() });
   } catch (err) {
@@ -2751,10 +2752,10 @@ app.post("/api/apps/:appId/functions/snmpPortMap", async (_req, res) => {
       });
     }
     const pollResults = [];
+    const polled = [];
     for (const profile of enabled) {
       const { profile: updated, poll } = await pollProfileAndSave(profile);
-      const idx = state.profiles.findIndex((p) => p.id === updated.id);
-      if (idx >= 0) state.profiles[idx] = updated;
+      polled.push(updated);
       const eq = db.equipment.find((e) => e.id === profile.equipmentId);
       pollResults.push({
         ...poll,
@@ -2763,7 +2764,7 @@ app.post("/api/apps/:appId/functions/snmpPortMap", async (_req, res) => {
         location: updated.location || eq?.location,
       });
     }
-    saveSnmpSwitchesState(state);
+    savePollResults(polled);
     const switches = pollResults.map((r) => ({
       ip: r.ip,
       name: r.name,
@@ -3897,13 +3898,11 @@ async function pollAllSwitchProfiles() {
         const last = profile.lastPollAt ? new Date(profile.lastPollAt).getTime() : 0;
         if (now - last < interval) continue;
         const { profile: updated } = await pollProfileAndSave(profile);
-        const idx = state.profiles.findIndex((p) => p.id === updated.id);
-        if (idx >= 0) state.profiles[idx] = updated;
+        savePollResults([updated]);
       } catch (err) {
         console.error(`[bgPoll] ${profile.equipmentId} failed:`, err?.message || err);
       }
     }
-    saveSnmpSwitchesState(state);
   } catch (err) {
     console.error("[bgPoll] main loop failed:", err?.message || err);
   } finally {
