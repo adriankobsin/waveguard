@@ -91,8 +91,10 @@ export class CiscoSshClient extends EventEmitter {
   /** Open the SSH connection. Idempotent — concurrent callers share the same promise. */
   async connect() {
     if (this._disposed) throw new Error("client disposed");
-    if (this._connected) return;
+    // Check this first: a session that is still logging in must not be used yet,
+    // or two callers read each other's replies.
     if (this._connecting) return this._connecting;
+    if (this._connected) return;
     this._connecting = this._doConnect().finally(() => {
       this._connecting = null;
     });
@@ -143,7 +145,9 @@ export class CiscoSshClient extends EventEmitter {
         client.shell({ term: "xterm" }, (err, stream) => {
           if (err) return settle(err);
           this._shell = stream;
-          this._connected = true;
+          // New session: ask the switch again what it is.
+          this._platform = null;
+          this._versionText = "";
           stream.on("close", () => {
             this._connected = false;
             this._shell = null;
@@ -153,6 +157,8 @@ export class CiscoSshClient extends EventEmitter {
             .then(async (banner) => {
               this._prompt = detectPrompt(banner);
               await this._prepareSession();
+              if (this._disposed || this._shell !== stream) throw new Error("The switch closed the session during login.");
+              this._connected = true;
               this.emit("ready");
               settle(null);
             })
@@ -255,13 +261,16 @@ export class CiscoSshClient extends EventEmitter {
       this._platform = this.platformPref;
       return this._platform;
     }
-    const v = String(versionText);
+    const v = String(versionText || "");
     // IOS-XE prints "Cisco IOS XE Software" (space, not hyphen); the model
     // lines can sit past the first page of output, so match either.
     if (/IOS[\s-]?XE|\bC9[2-6]\d\d|Catalyst 9/i.test(v)) {
       this._platform = "ios-xe";
-    } else {
+    } else if (/Active-image|image_\w+\.(?:bin|ros)|\bC1[23]00\b|\bCBS\d|\bS[GFX]\d{3}|Catalyst 1[23]00|System SN|^\s*Version:?\s+\d/im.test(v)) {
       this._platform = "smb";
+    } else {
+      // Empty or garbled reply: don't remember a guess, ask again next time.
+      return null;
     }
     return this._platform;
   }
@@ -285,8 +294,15 @@ export class CiscoSshClient extends EventEmitter {
     if (!this._connected) await this.connect();
     if (this._platform) return this._platform;
     if (this.platformPref === "ios-xe" || this.platformPref === "smb") return this._resolvePlatform("");
-    this._versionText = await this.runCommand("show version").catch(() => "");
-    return this._resolvePlatform(this._versionText);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const text = await this.runCommand("show version").catch(() => "");
+      if (this._resolvePlatform(text)) {
+        this._versionText = text;
+        return this._platform;
+      }
+    }
+    console.warn(`[ciscoSsh] ${this.host}: could not tell the switch type from "show version", will ask again on the next poll`);
+    return "smb";
   }
 
   async _runCommandInner(command, timeoutMs) {
@@ -398,7 +414,7 @@ export class CiscoSshClient extends EventEmitter {
   async getSystem() {
     const plat = await this.ensurePlatform();
     const version = this._versionText || (await this.runCommand("show version").catch(() => ""));
-    this._versionText = version;
+    if (this._platform) this._versionText = version;
     const hostnameCmd =
       plat === "ios-xe"
         ? this.runCommand("show running-config | include ^hostname").catch(() => "")
@@ -418,7 +434,7 @@ export class CiscoSshClient extends EventEmitter {
       this.runCommand("show interfaces description").catch(() => ""),
       this.runCommand("show power inline").catch(() => ""),
     ]);
-    return parseInterfaces({ status, description, power, platform: this._platform });
+    return parseInterfaces({ status, description, power });
   }
 
   async getMacTable() {
@@ -490,6 +506,8 @@ export class CiscoSshClient extends EventEmitter {
 
   async saveConfig() {
     const plat = await this.ensurePlatform();
+    // The save command differs per switch family, so never send it on a guess.
+    if (!this._platform) throw new Error("WaveGuard could not identify this switch, so the config was not saved. Try again in a minute.");
     // SMB OS asks "Overwrite file [startup-config]? (Y/N)" — answer it in the same write.
     const out = plat === "ios-xe"
       ? await this.runCommand("write memory", 30_000)
@@ -781,42 +799,41 @@ function normaliseMac(mac) {
     .slice(0, 17);
 }
 
-function parseInterfaces({ status, description, power, platform = "smb" }) {
+function parseInterfaces({ status, description, power }) {
   const out = [];
 
   const lines = status.split(/\r?\n/);
   let index = 0;
   for (const line of lines) {
-    if (platform === "ios-xe") {
-      const ix = line.match(
-        /^\s*(Gi|Te|Fa|Po|Hu|Tw|Fo)(\d+\/\d+\/\d+|\d+)\s+(.*?)\s*\b(connected|notconnect|disabled|err-disabled|suspended|monitoring|inactive)\S*\s+(\d+|trunk|routed)\s+(\S+)\s+(\S+)\s*(.*)$/i
-      );
-      if (ix) {
-        index += 1;
-        const name = `${ix[1]}${ix[2]}`;
-        const linkState = ix[4].toLowerCase();
-        const speedMbps = parseIosXeSpeed(ix[7]);
-        const isUplink = /^(Te|Hu|Tw)/i.test(ix[1]);
-        out.push({
-          index,
-          name,
-          ifAlias: (ix[3] || "").trim(),
-          status: linkState === "connected" ? "up" : linkState === "err-disabled" ? "err-disabled" : "down",
-          adminDown: linkState === "disabled",
-          speed: speedMbps,
-          speedMbps,
-          duplex: ix[6] === "auto" ? null : ix[6],
-          type: ix[8]?.trim() || "",
-          mtu: 1500,
-          vlan: Number(ix[5]) || null,
-          trunk: /trunk/i.test(ix[5]),
-          poeWatts: null,
-          poeStatus: null,
-          isUplink,
-          portRole: isUplink ? "uplink" : "lan",
-        });
-        continue;
-      }
+    // IOS-XE rows can't be mistaken for CBS rows, so read them whatever the platform label says.
+    const ix = line.match(
+      /^\s*(Gi|Te|Fa|Po|Hu|Tw|Fo)(\d+\/\d+\/\d+|\d+)\s+(.*?)\s*\b(connected|notconnect|disabled|err-disabled|suspended|monitoring|inactive)\S*\s+(\d+|trunk|routed)\s+(\S+)\s+(\S+)\s*(.*)$/i
+    );
+    if (ix) {
+      index += 1;
+      const name = `${ix[1]}${ix[2]}`;
+      const linkState = ix[4].toLowerCase();
+      const speedMbps = parseIosXeSpeed(ix[7]);
+      const isUplink = /^(Te|Hu|Tw)/i.test(ix[1]);
+      out.push({
+        index,
+        name,
+        ifAlias: (ix[3] || "").trim(),
+        status: linkState === "connected" ? "up" : linkState === "err-disabled" ? "err-disabled" : "down",
+        adminDown: linkState === "disabled",
+        speed: speedMbps,
+        speedMbps,
+        duplex: ix[6] === "auto" ? null : ix[6],
+        type: ix[8]?.trim() || "",
+        mtu: 1500,
+        vlan: Number(ix[5]) || null,
+        trunk: /trunk/i.test(ix[5]),
+        poeWatts: null,
+        poeStatus: null,
+        isUplink,
+        portRole: isUplink ? "uplink" : "lan",
+      });
+      continue;
     }
 
     const m = line.match(/^\s*((?:gi|te|fa|po|xg|tw)\d+\/\d+\/\d+|(?:Gi|Te|Fa|Po|Xg|Tw)\d+\/\d+\/\d+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)/);
