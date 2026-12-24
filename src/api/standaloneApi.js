@@ -57,6 +57,10 @@ export const toolInventory = () => get("/api/tools/inventory");
 export const runTool = (name, params) => post(`/api/tools/${name}`, params);
 export const getTool = (name) => get(`/api/tools/${name}`);
 
+// ---- connected devices
+/** What the server knows about devices by MAC: IP addresses, network name and maker. */
+export const connectedDeviceDetails = ({ host, macs } = {}) => post("/api/network/connected-devices", { host, macs });
+
 // ---- config backups
 export const listConfigBackups = () => get("/api/config-backups");
 export const runConfigBackup = (host) => post("/api/config-backups/run", host ? { host } : {});

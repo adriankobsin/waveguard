@@ -9,6 +9,8 @@ import { portKey, normMac } from "@/lib/av/avFlowModel";
 import CiscoSystemInfoCard from "./CiscoSystemInfoCard";
 import CiscoInterfaceTable from "./CiscoInterfaceTable";
 import CiscoConnectedDevicesPanel from "./CiscoConnectedDevicesPanel";
+import { useConnectedDeviceDetails } from "@/hooks/useConnectedDeviceDetails";
+import { buildConnectedDevices } from "@/lib/network/connectedDevices";
 import CiscoEventLogPanel from "./CiscoEventLogPanel";
 import { pollCiscoSwitchSnapshot, saveCiscoSwitch, saveCiscoConfig, subscribeCiscoEvents } from "@/api/ciscoApi";
 import { CISCO_LIVE_POLL_INTERVAL_MS } from "@/lib/network/ciscoSwitchSettings";
@@ -162,6 +164,19 @@ export default function CiscoSwitchWorkspace({ switchRecord, equipment = [] }) {
   }
 
   const interfaces = useMemo(() => enrichPorts(snapshot, equipment), [snapshot, equipment]);
+  // Address lookups run only while a view that shows them is open.
+  const lookup = useConnectedDeviceDetails({
+    host,
+    refreshKey: lastPolledAt,
+    enabled: !!snapshot && (activeTab === "connected" || !!selectedPort),
+  });
+  const connectedPorts = useMemo(
+    () => buildConnectedDevices({ snapshot, equipment, details: lookup.details }),
+    [snapshot, equipment, lookup.details]
+  );
+  const selectedDevices = selectedPort
+    ? connectedPorts.find((p) => portKey(p.port) === portKey(selectedPort.name))?.devices || []
+    : [];
   const portLabel = useCallback((name) => {
     const p = interfaces.find((x) => portKey(x.name) === portKey(name));
     return p?.connectedDevice || p?.ifAlias ? `${name} (${p.connectedDevice || p.ifAlias})` : name;
@@ -249,13 +264,15 @@ export default function CiscoSwitchWorkspace({ switchRecord, equipment = [] }) {
         )}
         {activeTab === "multicast" && <CiscoMulticastPanel snapshot={snapshot} portLabel={portLabel} />}
         {activeTab === "connected" && (
-          <CiscoConnectedDevicesPanel snapshot={snapshot} equipment={equipment} />
+          <CiscoConnectedDevicesPanel key={host} ports={connectedPorts} loading={lookup.loading} error={lookup.error} />
         )}
         {activeTab === "events" && <CiscoEventLogPanel host={host} />}
       </div>
       <CiscoPortPanel
         open={!!selectedPort}
         port={selectedPort}
+        devices={selectedDevices}
+        devicesLoading={lookup.loading}
         switchRecord={switchRecord}
         vlans={snapshot?.vlans || []}
         canEdit={canEdit}

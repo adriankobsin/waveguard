@@ -51,6 +51,7 @@ function log(msg, ...rest) {
 
 const DEFAULT_COMMAND_TIMEOUT_MS = 15_000;
 const DEFAULT_CONNECT_TIMEOUT_MS = 12_000;
+const IP_BINDINGS_TTL_MS = 120_000;
 // SMB OS sometimes prints a "More: <space>" pager prompt. We turn paging off
 // with `terminal datadump` on session open, but keep a defensive splitter
 // here too.
@@ -456,6 +457,32 @@ export class CiscoSshClient extends EventEmitter {
       lldp: parseLldpNeighbors(lldp),
       cdp: parseCdpNeighbors(cdp),
     };
+  }
+
+  /**
+   * Which IP address belongs to which MAC, from the tables this switch keeps.
+   * Asked only when someone looks at connected devices, and kept for two
+   * minutes, so it adds nothing to the regular poll.
+   */
+  async getIpBindings() {
+    if (this._ipBindings && Date.now() - this._ipBindings.at < IP_BINDINGS_TTL_MS) return this._ipBindings.rows;
+    this._ipBindingsPending ||= this._readIpBindings().finally(() => {
+      this._ipBindingsPending = null;
+    });
+    return this._ipBindingsPending;
+  }
+
+  async _readIpBindings() {
+    await this.ensurePlatform();
+    // Ask both ways while the switch family isn't confirmed: the wrong command only prints an error.
+    const commands = ["show ip dhcp snooping binding"];
+    if (this._platform !== "smb") commands.push("show ip arp", "show device-tracking database");
+    if (this._platform !== "ios-xe") commands.push("show arp");
+    // A table the switch doesn't have prints an error line, which holds no address.
+    const outputs = await Promise.all(commands.map((c) => this.runCommand(c).catch(() => "")));
+    const rows = parseIpBindings(outputs.join("\n"));
+    this._ipBindings = { at: Date.now(), rows };
+    return rows;
   }
 
   async getVlans() {
@@ -949,34 +976,47 @@ function parseMacTable(raw, { platform = "smb" } = {}) {
 }
 
 function parseLldpNeighbors(raw) {
-  // SMB-OS `show lldp neighbors detail` blocks are separated by `Local port`.
-  // Each block looks like:
-  //   Local port: gi1/0/3
-  //   Chassis ID subtype: MAC address
-  //   Chassis ID: 00:11:22:33:44:55
-  //   Port ID subtype: Locally assigned
-  //   Port ID: 1
-  //   System Name: AP-Bridge
-  //   System description: Aruba AP-535
-  //   Port description: ge-0/0/1
-  //   ...
+  // SMB OS and IOS-XE print the same facts under slightly different labels:
+  //   SMB:     "Local port: gi1/0/3"   "System description: Aruba AP-535"   "Management address: 10.0.0.3"
+  //   IOS-XE:  "Local Intf: Gi1/0/3"   "System Description:" with the text on the next line
+  //            "Management Addresses:" with "    IP: 10.0.0.3" on the next line
   const out = [];
-  const blocks = raw.split(/(?=Local\s*port\s*:)/i);
-  for (const block of blocks) {
-    if (!/Local\s*port\s*:/i.test(block)) continue;
-    const port = pickValue(block, /Local\s*port\s*:\s*(\S+)/i);
+  for (const block of String(raw || "").split(/(?=^\s*Local\s*(?:port|intf)\s*:)/im)) {
+    const port = pickValue(block, /^\s*Local\s*(?:port|intf)\s*:[ \t]*(\S+)/im);
     if (!port) continue;
+    const field = (label) => {
+      const value = pickValue(block, new RegExp(`^[ \\t]*${label}[ \\t]*:[ \\t]*(\\S.*)$`, "im"));
+      return value && !/not advertised/i.test(value) ? value : null;
+    };
+    const nextLine = pickValue(block, /^[ \t]*System\s*Description[ \t]*:[ \t]*\r?\n[ \t]*(\S.*)$/im);
     out.push({
       port,
-      chassisId: pickValue(block, /Chassis\s*ID\s*:\s*([0-9a-fA-F:.-]+)/) || null,
-      portId: pickValue(block, /Port\s*ID\s*:\s*(.+)$/m) || null,
-      systemName: pickValue(block, /System\s*Name\s*:\s*(.+)$/m) || null,
-      systemDescription: pickValue(block, /System\s*Description\s*:\s*(.+)$/im) || null,
-      portDescription: pickValue(block, /Port\s*Description\s*:\s*(.+)$/im) || null,
-      capabilities: pickValue(block, /Capabilities\s*:\s*(.+)$/im) || null,
+      chassisId: field("Chassis\\s*ID"),
+      portId: field("Port\\s*ID"),
+      systemName: field("System\\s*Name"),
+      systemDescription: field("System\\s*Description") || (/^[\w ]+:/.test(nextLine || "") ? null : nextLine),
+      portDescription: field("Port\\s*Description"),
+      capabilities: field("Enabled\\s*Capabilities") || field("(?:System\\s*)?Capabilities"),
+      managementIp: pickValue(block, /Management\s*Address(?:es)?[^\n]*?:\s*(?:IP(?:v4)?\s*:\s*)?(\d+\.\d+\.\d+\.\d+)/i),
     });
   }
   return out;
+}
+
+/**
+ * IP-to-MAC pairs from the ARP, device-tracking and DHCP snooping tables.
+ * Their column orders all differ, but each row has exactly one IPv4 address
+ * and one MAC, so rows are read by content rather than by column.
+ */
+function parseIpBindings(raw) {
+  const out = new Map();
+  for (const line of String(raw || "").split(/\r?\n/)) {
+    if (/incomplete/i.test(line)) continue;
+    const ip = line.match(/(?:^|\s)(\d{1,3}(?:\.\d{1,3}){3})(?=\s|$)/)?.[1];
+    const mac = line.match(/(?:^|\s)((?:[0-9a-f]{4}\.){2}[0-9a-f]{4}|(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2})(?=\s|$)/i)?.[1];
+    if (ip && mac) out.set(`${ip} ${mac.toLowerCase()}`, { ip, mac: normaliseMac(mac) });
+  }
+  return [...out.values()];
 }
 
 function parseCdpNeighbors(raw) {
@@ -1113,7 +1153,7 @@ function trafficRates(prev, next) {
   return rates;
 }
 
-export const __test = { parseSystem, parseInterfaces, parseMacTable, parseVlans, parseMulticast, parseErrorCounters, parseIosXeSpeed, parseOctetCounters, trafficRates };
+export const __test = { parseSystem, parseInterfaces, parseMacTable, parseVlans, parseMulticast, parseErrorCounters, parseIosXeSpeed, parseOctetCounters, trafficRates, parseLldpNeighbors, parseIpBindings };
 
 function pickValue(text, regex) {
   const m = text.match(regex);
