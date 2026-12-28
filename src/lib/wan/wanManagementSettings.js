@@ -4,7 +4,6 @@ import {
   profileIdForEquipment,
   normalizeSnmpPort,
 } from "@/lib/snmp/snmpSwitchProfiles";
-import { buildMockPeplinkPoll } from "@/lib/integrations/peplink/peplinkAdapter";
 
 export const WAN_MANAGEMENT_SETTINGS_KEY = "wan-management";
 export const WAN_MANAGEMENT_CHANGED_EVENT = "waveguard-wan-management-changed";
@@ -186,46 +185,10 @@ function inferPriority(port, override) {
   return "backup";
 }
 
-function buildGenericMockWanPoll(eq) {
-  const ip = getEquipmentIp(eq);
-  const isCellular = /cell|lte|5g|modem/i.test(`${eq?.name || ""} ${eq?.model || ""}`);
-  const polledAt = new Date().toISOString();
-  const ports = [
-    {
-      index: 1,
-      name: "WAN1",
-      status: "up",
-      speedMbps: 0,
-      inMbps: 0,
-      outMbps: 0,
-      meta: {
-        type: "wan",
-        publicIp: null,
-        gateway: null,
-        dns: null,
-        isp: eq?.make || "Internet",
-      },
-    },
-  ];
-  if (isCellular) {
-    ports.push({
-      index: 2,
-      name: "Cellular",
-      status: "up",
-      speedMbps: 0,
-      inMbps: 0,
-      outMbps: 0,
-      meta: { type: "cellular", carrier: "LTE", signalDbm: null, isp: "Cellular" },
-    });
-  }
-  ports.push({ index: ports.length + 1, name: "LAN", status: "up", speedMbps: 0, meta: { type: "lan" } });
-  return { sysName: eq?.name || "WAN router", polledAt, source: "synthetic", ports };
-}
-
-function buildMockWanPollForEquipment(eq) {
-  const isPeplink = /peplink|balance\s*2500|max\s*br/i.test(`${eq?.model || ""} ${eq?.make || ""}`);
-  if (isPeplink) return buildMockPeplinkPoll(eq?.model, getEquipmentIp(eq));
-  return buildGenericMockWanPoll(eq);
+/** Why a router has no live readings, in words for the person looking at the card. */
+function describeSetupIssue(eq, profile) {
+  if (!getEquipmentIp(eq)) return "No IP address or login saved for this router yet.";
+  return profile?.lastPollError || "No reading from this router yet.";
 }
 
 function buildSyntheticWanProfiles(equipment, assignedIds) {
@@ -239,9 +202,8 @@ function buildSyntheticWanProfiles(equipment, assignedIds) {
     });
 
   return candidates.map((eq) => {
-    const mock = buildMockWanPollForEquipment(eq);
-    const ports = (mock.ports || []).map((p) => normalizeSnmpPort(p)).filter(Boolean);
-    const polledAt = mock.polledAt || new Date().toISOString();
+    // One empty link, so the router can be picked and set up. Status and readings stay unknown.
+    const ports = [normalizeSnmpPort({ index: 1, name: "WAN1", status: "unknown", meta: { type: "wan" } })];
     const isPeplink = /peplink|balance|max\s*br/i.test(`${eq.model} ${eq.make}`);
     return {
       id: profileIdForEquipment(eq.id),
@@ -251,14 +213,8 @@ function buildSyntheticWanProfiles(equipment, assignedIds) {
       integrationVendor: isPeplink ? "peplink" : "snmp",
       pollMethod: isPeplink ? "peplink_hybrid" : "snmp",
       location: eq.location || "",
-      lastPollAt: polledAt,
-      lastPoll: {
-        sysName: eq.name,
-        polledAt,
-        source: mock.source || "synthetic",
-        ports,
-        peplinkMeta: mock.peplinkMeta,
-      },
+      lastPollAt: null,
+      lastPoll: { sysName: eq.name, polledAt: null, source: "synthetic", ports },
     };
   });
 }
@@ -269,8 +225,13 @@ function mapPolledWanLink(profile, eq, port, wanManagement) {
   if (override.enabled === false) return null;
 
   const type = port.meta?.type || port.portRole || "wan";
-  const downloadMbps = Math.round((port.inMbps || 0) * 10) / 10;
-  const uploadMbps = Math.round((port.outMbps || 0) * 10) / 10;
+  const pollSource = profile.lastPoll?.source || null;
+  // A Peplink gives a total for the router, which is a link's own traffic only when one link is up.
+  const trafficKnown =
+    pollSource !== "synthetic" &&
+    (!["peplink-local", "peplink-incontrol"].includes(pollSource) || !!port.meta?.trafficKnown);
+  const downloadMbps = trafficKnown ? Math.round((port.inMbps || 0) * 10) / 10 : null;
+  const uploadMbps = trafficKnown ? Math.round((port.outMbps || 0) * 10) / 10 : null;
 
   return {
     key,
@@ -285,10 +246,12 @@ function mapPolledWanLink(profile, eq, port, wanManagement) {
     linkSpeedMbps: port.speedMbps || port.speed || 0,
     downloadMbps,
     uploadMbps,
+    routerDownloadMbps: profile.lastPoll?.peplinkMeta?.downloadMbps ?? null,
+    routerUploadMbps: profile.lastPoll?.peplinkMeta?.uploadMbps ?? null,
     publicIp: override.publicIpOverride || port.meta?.publicIp || null,
     gateway: override.gatewayOverride || port.meta?.gateway || null,
     dns: override.dnsOverride || port.meta?.dns || null,
-    isp: inferIspLabel(port, eq, override),
+    isp: pollSource === "synthetic" ? override.isp || null : inferIspLabel(port, eq, override),
     carrier: port.meta?.carrier || null,
     signalDbm: port.meta?.signalDbm ?? null,
     vpnUp: port.meta?.vpnUp ?? null,
@@ -307,8 +270,8 @@ function mapPolledWanLink(profile, eq, port, wanManagement) {
     routerModel: eq?.model || "",
     routerVendor: profile.integrationVendor || eq?.make || "",
     lastPollAt: profile.lastPollAt || profile.lastPoll?.polledAt || null,
-    pollSource: profile.lastPoll?.source || null,
-    synthetic: profile.lastPoll?.source === "synthetic" || profile.lastPoll?.source === "peplink-mock",
+    pollSource,
+    synthetic: pollSource === "synthetic" || profile.lastPoll?.source === "peplink-mock",
   };
 }
 
@@ -357,8 +320,8 @@ function mapManualWanLink(link) {
  * Build unified WAN link list from polls, equipment, and management settings.
  *
  * When `assignedRouterEquipmentIds` is set, only those routers appear as WAN.
- * Assigned routers without poll data get a synthetic preview so the UI is
- * usable immediately. Real poll data replaces previews once available.
+ * Assigned routers without poll data get one empty link with a `setupIssue`, so
+ * they can be set up. Real poll data replaces it once available.
  */
 export function buildWanLinks(snmpSwitches, equipment = [], wanManagement = DEFAULT_WAN_MANAGEMENT) {
   const mgmt = normalizeWanManagement(wanManagement);
@@ -374,6 +337,7 @@ export function buildWanLinks(snmpSwitches, equipment = [], wanManagement = DEFA
   const links = [];
 
   for (const sw of routers) {
+    if (!sw.lastPoll?.ports?.length) continue;
     for (const port of sw.ports || []) {
       if (port.slotEmpty || !isWanUplinkPort(port)) continue;
       const mapped = mapPolledWanLink(sw, sw.eq, port, mgmt);
@@ -388,13 +352,14 @@ export function buildWanLinks(snmpSwitches, equipment = [], wanManagement = DEFA
     );
     if (syntheticProfiles.length) {
       synthetic = true;
-      enriched = enrichProfiles([...profiles, ...syntheticProfiles], byId);
+      const profileById = new Map(profiles.map((p) => [p.id, p]));
+      enriched = enrichProfiles(syntheticProfiles, byId);
       routers = enriched.filter((sw) => isWanManagementProfile(sw, sw.eq, assignedSet));
       for (const sw of routers) {
         for (const port of sw.ports || []) {
           if (port.slotEmpty || !isWanUplinkPort(port)) continue;
           const mapped = mapPolledWanLink(sw, sw.eq, port, mgmt);
-          if (mapped) links.push({ ...mapped, synthetic: true });
+          if (mapped) links.push({ ...mapped, setupIssue: describeSetupIssue(sw.eq, profileById.get(sw.id)) });
         }
       }
     }

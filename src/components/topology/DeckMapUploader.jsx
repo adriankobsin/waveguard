@@ -1,171 +1,152 @@
-import { useState, useRef } from "react";
-import { Map, FileText, Image } from "lucide-react";
-import { motion } from "framer-motion";
-import * as pdfjsLib from "pdfjs-dist";
+import { useEffect, useRef, useState } from "react";
+import { FileText, Image, Loader2, Map } from "lucide-react";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { readDrawingFile } from "@/lib/topology/readDrawingFile";
 
-// Point pdfjs to its worker
-pdfjsLib.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjsLib.version}/pdf.worker.min.js`;
+const ACCEPT = "image/*,.pdf";
 
-async function renderPdfFirstPage(file) {
-  const arrayBuffer = await file.arrayBuffer();
-  const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
-  const page = await pdf.getPage(1);
-  const viewport = page.getViewport({ scale: 2.0 });
-  const canvas = document.createElement("canvas");
-  canvas.width = viewport.width;
-  canvas.height = viewport.height;
-  const ctx = canvas.getContext("2d");
-  await page.render({ canvasContext: ctx, viewport }).promise;
-  return new Promise((resolve) => {
-    canvas.toBlob((blob) => {
-      resolve({
-        url: URL.createObjectURL(blob),
-        name: file.name,
-        width: viewport.width,
-        height: viewport.height,
-      });
-    }, "image/png");
-  });
-}
-
-export default function DeckMapUploader({ onUpload }) {
+/** Empty state: drop or pick the first drawing. */
+export function DrawingDropzone({ onFile, canEdit }) {
   const [dragging, setDragging] = useState(false);
-  const [processing, setProcessing] = useState(false);
-  const [error, setError] = useState(null);
-  const inputRef = useRef();
+  const inputRef = useRef(null);
 
-  const processFile = async (file) => {
-    if (!file) return;
-    setError(null);
-    setProcessing(true);
-    try {
-      if (file.type === "application/pdf" || file.name.endsWith(".pdf")) {
-        const result = await renderPdfFirstPage(file);
-        onUpload(result);
-      } else if (file.type.startsWith("image/")) {
-        const url = URL.createObjectURL(file);
-        const img = new window.Image();
-        img.onload = () => {
-          onUpload({ url, name: file.name, width: img.naturalWidth, height: img.naturalHeight });
-          setProcessing(false);
-        };
-        img.src = url;
-        return;
-      } else {
-        setError("Unsupported file type. Please upload a PDF or image.");
-      }
-    } catch (err) {
-      setError("Failed to process file: " + err.message);
-    }
-    setProcessing(false);
-  };
-
-  const onDrop = (e) => {
-    e.preventDefault();
-    setDragging(false);
-    processFile(e.dataTransfer.files[0]);
-  };
-
-  const loadDemo = () => {
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="500" viewBox="0 0 1200 500">
-      <rect width="1200" height="500" fill="#0a0f1c"/>
-      <path d="M80,250 Q100,120 200,100 L950,100 Q1080,100 1140,200 Q1160,240 1140,280 Q1080,380 950,400 L200,400 Q100,380 80,250 Z" 
-            fill="none" stroke="#1e3a5f" stroke-width="3"/>
-      <line x1="200" y1="180" x2="980" y2="180" stroke="#1e3a5f" stroke-width="1.5" stroke-dasharray="8,4"/>
-      <line x1="200" y1="320" x2="980" y2="320" stroke="#1e3a5f" stroke-width="1.5" stroke-dasharray="8,4"/>
-      <rect x="200" y="105" width="160" height="70" rx="4" fill="#0d1829" stroke="#1e4a7a" stroke-width="1.5"/>
-      <text x="280" y="145" text-anchor="middle" fill="#4a7ab5" font-size="11" font-family="Inter,sans-serif">Bridge</text>
-      <rect x="380" y="105" width="200" height="70" rx="4" fill="#0d1829" stroke="#1e4a7a" stroke-width="1.5"/>
-      <text x="480" y="145" text-anchor="middle" fill="#4a7ab5" font-size="11" font-family="Inter,sans-serif">Owners Deck</text>
-      <rect x="600" y="105" width="180" height="70" rx="4" fill="#0d1829" stroke="#1e4a7a" stroke-width="1.5"/>
-      <text x="690" y="145" text-anchor="middle" fill="#4a7ab5" font-size="11" font-family="Inter,sans-serif">Sky Lounge</text>
-      <rect x="800" y="105" width="150" height="70" rx="4" fill="#0d1829" stroke="#1e4a7a" stroke-width="1.5"/>
-      <text x="875" y="145" text-anchor="middle" fill="#4a7ab5" font-size="11" font-family="Inter,sans-serif">Sun Deck</text>
-      <rect x="200" y="190" width="180" height="125" rx="4" fill="#0d1829" stroke="#1e4a7a" stroke-width="1.5"/>
-      <text x="290" y="258" text-anchor="middle" fill="#4a7ab5" font-size="11" font-family="Inter,sans-serif">Main Saloon</text>
-      <rect x="400" y="190" width="140" height="125" rx="4" fill="#0d1829" stroke="#1e4a7a" stroke-width="1.5"/>
-      <text x="470" y="258" text-anchor="middle" fill="#4a7ab5" font-size="11" font-family="Inter,sans-serif">Dining</text>
-      <rect x="560" y="190" width="140" height="125" rx="4" fill="#0d1829" stroke="#1e4a7a" stroke-width="1.5"/>
-      <text x="630" y="258" text-anchor="middle" fill="#4a7ab5" font-size="11" font-family="Inter,sans-serif">Cockpit</text>
-      <rect x="720" y="190" width="120" height="125" rx="4" fill="#0d1829" stroke="#1e4a7a" stroke-width="1.5"/>
-      <text x="780" y="258" text-anchor="middle" fill="#4a7ab5" font-size="11" font-family="Inter,sans-serif">Aft Deck</text>
-      <rect x="860" y="190" width="110" height="125" rx="4" fill="#0d1829" stroke="#1e4a7a" stroke-width="1.5"/>
-      <text x="915" y="258" text-anchor="middle" fill="#4a7ab5" font-size="11" font-family="Inter,sans-serif">Tender</text>
-      <rect x="200" y="330" width="130" height="65" rx="4" fill="#0d1829" stroke="#1e4a7a" stroke-width="1.5"/>
-      <text x="265" y="368" text-anchor="middle" fill="#4a7ab5" font-size="11" font-family="Inter,sans-serif">Crew</text>
-      <rect x="350" y="330" width="140" height="65" rx="4" fill="#0d1829" stroke="#1e4a7a" stroke-width="1.5"/>
-      <text x="420" y="368" text-anchor="middle" fill="#4a7ab5" font-size="11" font-family="Inter,sans-serif">Guest Cabins</text>
-      <rect x="510" y="330" width="140" height="65" rx="4" fill="#0d1829" stroke="#1e4a7a" stroke-width="1.5"/>
-      <text x="580" y="368" text-anchor="middle" fill="#4a7ab5" font-size="11" font-family="Inter,sans-serif">Owner Cabin</text>
-      <rect x="670" y="330" width="130" height="65" rx="4" fill="#0d1829" stroke="#1e4a7a" stroke-width="1.5"/>
-      <text x="735" y="368" text-anchor="middle" fill="#4a7ab5" font-size="11" font-family="Inter,sans-serif">Engine Room</text>
-      <rect x="820" y="330" width="130" height="65" rx="4" fill="#0d1829" stroke="#1e4a7a" stroke-width="1.5"/>
-      <text x="885" y="368" text-anchor="middle" fill="#4a7ab5" font-size="11" font-family="Inter,sans-serif">Tech Room</text>
-      <circle cx="1120" cy="60" r="24" fill="none" stroke="#1e3a5f" stroke-width="1.5"/>
-      <text x="1120" y="45" text-anchor="middle" fill="#4a7ab5" font-size="10" font-family="Inter,sans-serif">N</text>
-      <text x="1120" y="80" text-anchor="middle" fill="#4a7ab5" font-size="10" font-family="Inter,sans-serif">S</text>
-      <text x="1095" y="65" text-anchor="middle" fill="#4a7ab5" font-size="10" font-family="Inter,sans-serif">W</text>
-      <text x="1145" y="65" text-anchor="middle" fill="#4a7ab5" font-size="10" font-family="Inter,sans-serif">E</text>
-      <text x="640" y="475" text-anchor="middle" fill="#2a4a7a" font-size="12" font-family="Inter,sans-serif" letter-spacing="4">M/Y HORIZON · DECK PLAN</text>
-    </svg>`;
-    const blob = new Blob([svg], { type: "image/svg+xml" });
-    const url = URL.createObjectURL(blob);
-    onUpload({ url, name: "M/Y Horizon — Demo Deck Plan", width: 1200, height: 500 });
-  };
+  if (!canEdit) {
+    return (
+      <div className="flex-1 flex items-center justify-center p-8 text-center">
+        <div>
+          <Map size={28} className="text-muted-foreground mx-auto mb-3" />
+          <p className="text-sm font-semibold text-foreground">No drawings yet</p>
+          <p className="text-sm text-muted-foreground mt-1">You can view drawings here once someone with edit access adds one.</p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex-1 flex items-center justify-center p-8">
-      <motion.div
-        initial={{ opacity: 0, y: 12 }}
-        animate={{ opacity: 1, y: 0 }}
-        className="w-full max-w-lg text-center"
+      <button
+        type="button"
+        onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={(e) => { e.preventDefault(); setDragging(false); if (e.dataTransfer.files[0]) onFile(e.dataTransfer.files[0]); }}
+        onClick={() => inputRef.current?.click()}
+        className={`w-full max-w-lg text-center rounded-2xl border-2 border-dashed p-12 transition-colors ${
+          dragging ? "border-primary bg-primary/10" : "border-border hover:border-primary/40 hover:bg-muted/50"
+        }`}
       >
-        <div
-          onDragOver={e => { e.preventDefault(); setDragging(true); }}
-          onDragLeave={() => setDragging(false)}
-          onDrop={onDrop}
-          onClick={() => !processing && inputRef.current?.click()}
-          className={`relative rounded-2xl border-2 border-dashed p-12 cursor-pointer transition-all ${
-            dragging ? "border-cyan-500/60 bg-cyan-500/8" : "border-border hover:border-cyan-500/30 hover:bg-muted/50"
-          } ${processing ? "cursor-wait opacity-70" : ""}`}
-        >
-          <input ref={inputRef} type="file" accept="image/*,.pdf" className="hidden" onChange={e => processFile(e.target.files[0])} />
-          <div className="w-16 h-16 rounded-2xl bg-cyan-500/10 border border-cyan-500/20 flex items-center justify-center mx-auto mb-5">
-            {processing ? (
-              <div className="w-6 h-6 border-2 border-cyan-400 border-t-transparent rounded-full animate-spin" />
-            ) : (
-              <Map size={28} className="text-cyan-400" />
-            )}
-          </div>
-          <p className="text-base font-semibold text-foreground mb-1">
-            {processing ? "Processing…" : "Upload Floor Plan"}
-          </p>
-          <p className="text-sm text-muted-foreground mb-4">
-            Drop a PDF, PNG, JPG, or SVG of your vessel or property floor plan
-          </p>
-          <div className="flex items-center gap-3 justify-center text-xs text-muted-foreground">
-            <span className="flex items-center gap-1"><FileText size={11} /> PDF</span>
-            <span>·</span>
-            <span className="flex items-center gap-1"><Image size={11} /> PNG · JPG · SVG</span>
-          </div>
-        </div>
-
-        {error && (
-          <p className="mt-3 text-xs text-red-400 bg-red-500/10 border border-red-500/20 rounded-lg px-3 py-2">{error}</p>
-        )}
-
-        <div className="mt-6 flex items-center gap-4">
-          <div className="flex-1 h-px bg-muted" />
-          <span className="text-xs text-muted-foreground">or</span>
-          <div className="flex-1 h-px bg-muted" />
-        </div>
-        <button
-          onClick={loadDemo}
-          className="mt-4 w-full py-3 rounded-xl border border-cyan-500/25 bg-cyan-500/8 text-sm font-medium text-cyan-400 hover:bg-cyan-500/15 transition-colors"
-        >
-          Load M/Y Horizon Demo Plan
-        </button>
-      </motion.div>
+        <span className="w-16 h-16 rounded-2xl bg-primary/10 border border-primary/20 flex items-center justify-center mx-auto mb-5">
+          <Map size={28} className="text-primary" />
+        </span>
+        <span className="block text-base font-semibold text-foreground mb-1">Add a GA drawing</span>
+        <span className="block text-sm text-muted-foreground mb-4">
+          Drop a file here or click to choose one. It is saved on the server, and each PDF page can be its own tab.
+        </span>
+        <span className="flex items-center gap-3 justify-center text-xs text-muted-foreground">
+          <span className="flex items-center gap-1"><FileText size={11} /> PDF</span>
+          <span className="flex items-center gap-1"><Image size={11} /> PNG, JPG, SVG</span>
+        </span>
+      </button>
+      <input ref={inputRef} type="file" accept={ACCEPT} className="hidden" onChange={(e) => { if (e.target.files[0]) onFile(e.target.files[0]); e.target.value = ""; }} />
     </div>
+  );
+}
+
+/** Name the pages and save them. With `replacing` set, one page takes over that drawing's file. */
+export function DrawingImportDialog({ file, replacing, onSave, onClose }) {
+  const [source, setSource] = useState(null);
+  const [rows, setRows] = useState([]);
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+    let opened = null;
+    readDrawingFile(file)
+      .then((result) => {
+        opened = result;
+        if (cancelled) return result.close();
+        setSource(result);
+        setRows(result.pages.map((p, i) => ({ key: p.key, name: p.name, use: !replacing || i === 0 })));
+      })
+      .catch((err) => !cancelled && setError(err.message || "Could not read this file"));
+    return () => {
+      cancelled = true;
+      opened?.close();
+    };
+  }, [file, replacing]);
+
+  const change = (key, patch) =>
+    setRows((prev) => prev.map((r) => (r.key === key ? { ...r, ...patch } : replacing && patch.use ? { ...r, use: false } : r)));
+  const chosen = rows.filter((r) => r.use);
+  const nameless = !replacing && chosen.some((r) => !r.name.trim());
+
+  const save = async (e) => {
+    e.preventDefault();
+    setError("");
+    try {
+      for (const [i, row] of chosen.entries()) {
+        setSaving(chosen.length > 1 ? `Saving ${i + 1} of ${chosen.length}…` : "Saving…");
+        const picture = await source.pages.find((p) => p.key === row.key).render();
+        await onSave({ ...picture, name: row.name.trim() });
+        // If a later page fails, the ones already saved must not be sent again.
+        setRows((prev) => prev.map((r) => (r.key === row.key ? { ...r, use: false, saved: true } : r)));
+      }
+      onClose();
+    } catch (err) {
+      setError(err.message || "Could not save the drawing");
+      setSaving("");
+    }
+  };
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && !saving && onClose()}>
+      <DialogContent className="bg-card border-border max-w-xl max-h-[85vh] flex flex-col">
+        <DialogHeader>
+          <DialogTitle>{replacing ? `New file for ${replacing.name}` : "Name the drawing"}</DialogTitle>
+          <DialogDescription>
+            {replacing
+              ? "Devices, tags and cable paths stay where they are. Use a sheet with the same layout so they still line up."
+              : rows.length > 1 ? "Each page you keep becomes its own tab." : "This is the name shown on the tab."}
+          </DialogDescription>
+        </DialogHeader>
+        <form onSubmit={save} className="flex flex-col min-h-0 gap-4">
+          {!source && !error && (
+            <p className="flex items-center gap-2 text-sm text-muted-foreground py-6 justify-center"><Loader2 size={16} className="animate-spin" /> Reading {file.name}…</p>
+          )}
+          <div className="overflow-y-auto space-y-3 px-1 -mx-1 py-1">
+            {source && rows.map((row, i) => (
+              <div key={row.key} className={`flex items-center gap-3 ${row.use ? "" : "opacity-50"}`}>
+                {rows.length > 1 && (
+                  <input
+                    type={replacing ? "radio" : "checkbox"} name="page" checked={row.use} disabled={row.saved || Boolean(saving)}
+                    onChange={(e) => change(row.key, { use: e.target.checked })}
+                    className="w-4 h-4 accent-cyan-500 flex-shrink-0" aria-label={`Use page ${i + 1}`}
+                  />
+                )}
+                <img src={source.pages[i].thumb} alt="" className="w-28 h-20 object-contain rounded border border-border bg-white flex-shrink-0" />
+                {replacing ? (
+                  <span className="text-sm text-foreground">{rows.length > 1 ? `Page ${i + 1}` : file.name}</span>
+                ) : (
+                  <Input
+                    value={row.name} disabled={!row.use || Boolean(saving)} maxLength={120} autoFocus={i === 0} onFocus={(e) => e.target.select()}
+                    onChange={(e) => change(row.key, { name: e.target.value })} placeholder="e.g. Main Deck" aria-label={`Name for page ${i + 1}`}
+                  />
+                )}
+                {row.saved && <span className="text-xs text-emerald-400 flex-shrink-0">Saved</span>}
+              </div>
+            ))}
+          </div>
+          {error && <p role="alert" className="text-sm text-red-400 bg-red-500/10 border border-red-500/20 rounded-lg px-3 py-2">{error}</p>}
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="outline" onClick={onClose} disabled={Boolean(saving)}>Cancel</Button>
+            <Button type="submit" disabled={!source || !chosen.length || nameless || Boolean(saving)}>
+              {saving || (replacing ? "Replace file" : chosen.length > 1 ? `Save ${chosen.length} drawings` : "Save drawing")}
+            </Button>
+          </div>
+        </form>
+      </DialogContent>
+    </Dialog>
   );
 }

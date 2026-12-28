@@ -4,7 +4,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import {
   Settings, Mail, Brain, Database, Bell,
   ChevronRight, CheckCircle2, AlertTriangle, Loader2, Eye, EyeOff, Plus, X, Upload, ImageIcon,
-  Anchor, LayoutDashboard, Puzzle, Key, BookOpen, Users, HardDrive, Wifi, MapPin,
+  Anchor, LayoutDashboard, Puzzle, BookOpen, Users, HardDrive, Wifi, MapPin,
   Save, RotateCcw, Activity, FlaskConical, HelpCircle,
 } from "lucide-react";
 import { useSettings } from "@/hooks/useSettings";
@@ -13,6 +13,9 @@ import { usePlatformMode } from "@/contexts/PlatformModeContext";
 import { PLATFORM_MODES } from "@/lib/platformMode";
 import { useAuth } from "@/lib/AuthContext";
 import { filterSettingsSections, canAccessSettingsSection } from "@/lib/permissions";
+import AccountPanel from "./settings/AccountPanel";
+import SystemPanel from "./settings/SystemPanel";
+import { UserCircle2, Server } from "lucide-react";
 import {
   DashboardWidgetsPanel,
   IntegrationsPanel,
@@ -24,13 +27,14 @@ import {
 import DecksRoomsPanel from "@/pages/settings/DecksRoomsPanel";
 import DiscoverySettingsPanel from "@/pages/settings/DiscoverySettingsPanel";
 import PlatformResetPanel from "@/pages/settings/PlatformResetPanel";
-import CredentialsVaultPanel from "@/components/credentials/CredentialsVaultPanel";
 import { HelpPanel } from "@/pages/HelpPage";
 import { uploadLogoFile } from "@/lib/uploadLogo";
 import { toast } from "sonner";
 
 // ─── Sections list (profile → users → connectivity → AI/docs → alerts → data) ───
 const SECTIONS = [
+  { key: "account",            label: "My account",          icon: UserCircle2,     desc: "Change your password, sign out" },
+  { key: "system",             label: "Server & updates",    icon: Server,          desc: "Mini PC health, software updates, full backup" },
   { key: "general",            label: "General",             icon: Anchor,          desc: "Vessel / property profile" },
   { key: "platform-mode",      label: "Platform mode",       icon: Activity,        desc: "Switch between Live and Demo operation" },
   { key: "site-locations",     label: "Decks & rooms",       icon: MapPin,          desc: "Decks and rooms for equipment placement" },
@@ -38,7 +42,6 @@ const SECTIONS = [
   { key: "dashboard",          label: "Dashboard widgets",   icon: LayoutDashboard, desc: "Add and arrange dashboard widgets" },
   { key: "discovery",          label: "Network discovery",   icon: Wifi,            desc: "Scan subnets, SNMP, and agent URL" },
   { key: "integrations",       label: "Integrations",        icon: Puzzle,          desc: "Vendor drivers and external services" },
-  { key: "credentials",        label: "Login credentials",   icon: Key,             desc: "Import or manage device logins; auto-filled from spreadsheet imports" },
   { key: "ai",                 label: "AI & OpenAI",         icon: Brain,           desc: "OpenAI API key, chat model, embeddings" },
   { key: "documentation",      label: "Documentation",       icon: BookOpen,        desc: "Storage path and AI re-indexing" },
   { key: "help",               label: "Help",                icon: HelpCircle,      desc: "Platform guides, deployment, and integration APIs" },
@@ -509,13 +512,14 @@ const PANEL_COMPONENTS = {
   discovery:     DiscoverySettingsPanel,
   dashboard:     DashboardWidgetsPanel,
   integrations:  IntegrationsPanel,
-  credentials:   CredentialsVaultPanel,
   ai:            AIPanel,
   documentation: DocumentationPanel,
   help:          HelpPanel,
   notifications: NotificationsPanel,
   email:         EmailPanel,
   users:         UsersPanel,
+  account:       AccountPanel,
+  system:        SystemPanel,
   backup:        BackupPanel,
   retention:     RetentionPanel,
   "platform-reset": PlatformResetPanel,
@@ -567,9 +571,9 @@ export default function SettingsPage() {
           Settings
         </h1>
         <p className="text-sm text-muted-foreground mt-0.5">Configure vessel profile, monitoring, integrations, and operator experience — settings are saved to the database.</p>
-        {user?.role === "user" && visibleSections.length < SECTIONS.length && (
+        {user?.role !== "admin" && visibleSections.length < SECTIONS.length && (
           <p className="text-xs text-amber-400/90 mt-2">
-            Signed in as a standard user — only dashboard layout and help guides are available. Log in as an administrator (e.g. WaveAdmin) for full settings access.
+            Some settings are only available to administrators.
           </p>
         )}
       </div>

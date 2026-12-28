@@ -77,6 +77,7 @@ export function buildWanSnapshot(
   return {
     configured: true,
     synthetic: wan.synthetic || selected.synthetic,
+    setupIssue: selected.setupIssue || null,
     availableRouters: wan.routers.map((r) => ({
       profileId: r.profileId,
       equipmentId: r.equipmentId,
@@ -99,6 +100,8 @@ export function buildWanSnapshot(
       linkSpeedMbps: selected.linkSpeedMbps,
       downloadMbps: selected.downloadMbps,
       uploadMbps: selected.uploadMbps,
+      routerDownloadMbps: selected.routerDownloadMbps ?? null,
+      routerUploadMbps: selected.routerUploadMbps ?? null,
       publicIp: selected.publicIp,
       gateway: selected.gateway,
       dns: selected.dns,

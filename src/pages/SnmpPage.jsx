@@ -11,20 +11,17 @@ import {
   Server,
   Bell,
   SlidersHorizontal,
-  Trash2,
   Globe,
-  Cpu,
-  Wifi,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { listEquipment, updateEquipment } from "@/api/equipmentApi";
-import { listCredentials, saveCredentials } from "@/api/credentialsApi";
-import { upsertEquipmentCredential } from "@/lib/credentials/credentialsVault";
+import { saveDeviceLogin } from "@/api/accountsApi";
 import { getEquipmentIp } from "@/lib/snmp/snmpSwitchProfiles";
 import {
   listManagedSwitches,
   saveManagedSwitches,
+  saveOverviewHiddenIds,
   pollSwitch,
   pollAll,
   testInterface,
@@ -50,6 +47,8 @@ import {
   exportPortsCsv,
   downloadCsv,
 } from "@/lib/snmp/snmpAnalytics";
+import { filterForOverview } from "@/lib/snmp/overviewSelection";
+import OverviewSwitchPicker from "@/components/snmp/OverviewSwitchPicker";
 import SnmpFleetOverview from "@/components/snmp/SnmpFleetOverview";
 import SnmpPortMapPanel from "@/components/snmp/SnmpPortMapPanel";
 import SnmpSwitchWorkspace from "@/components/snmp/SnmpSwitchWorkspace";
@@ -58,40 +57,36 @@ import SnmpPlatformSettings from "@/components/snmp/SnmpPlatformSettings";
 import SnmpAddSwitchModal from "@/components/snmp/SnmpAddSwitchModal";
 import SnmpSwitchSettingsDrawer from "@/components/snmp/SnmpSwitchSettingsDrawer";
 import SnmpWanManagementPanel from "@/components/snmp/SnmpWanManagementPanel";
+import WanRouterConnectModal from "@/components/snmp/WanRouterConnectModal";
 import { loadWanManagement, saveWanManagement } from "@/api/wanManagementApi";
 import { DEFAULT_WAN_MANAGEMENT } from "@/lib/wan/wanManagementSettings";
-import CiscoSwitchesPage from "@/pages/CiscoSwitchesPage";
-import CiscoWirelessPage from "@/pages/CiscoWirelessPage";
-
-const HEALTH_BORDER = {
-  healthy: "border-l-emerald-500",
-  warning: "border-l-amber-500",
-  critical: "border-l-red-500",
-  disabled: "border-l-slate-600",
-  unknown: "border-l-slate-500",
-};
+import SwitchesAndWirelessTab from "@/components/snmp/SwitchesAndWirelessTab";
+import NetworkAtAGlance from "@/components/snmp/NetworkAtAGlance";
 
 function EmptyFleetPrompt({ onRegister }) {
   return (
     <div className="glass rounded-2xl p-12 text-center border border-border">
       <Server size={48} className="mx-auto text-muted-foreground mb-4 opacity-60" />
-      <h2 className="text-lg font-semibold">Build your Core Network fleet</h2>
+      <h2 className="text-lg font-semibold">Add your switches</h2>
       <p className="text-sm text-muted-foreground mt-2 max-w-lg mx-auto">
-        Register switches, Peplink WAN routers, and firewalls from Equipment. Poll IF-MIB and
-        vendor APIs for interface status, traffic, and WAN/cellular health.
+        Add each switch with its IP address and SSH login in the Switches tab. It then shows up here,
+        in the inventory, in monitoring and on the dashboard.
       </p>
       <button
         type="button"
         onClick={onRegister}
         className="mt-6 inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-primary text-primary-foreground text-sm font-medium"
       >
-        <Plus size={16} /> Register first device
+        <Plus size={16} /> Add a switch
       </button>
     </div>
   );
 }
 
-const VALID_TABS = new Set(["overview", "switches", "cisco", "wireless", "wan", "alerts", "settings"]);
+const VALID_TABS = new Set(["overview", "switches", "wan", "alerts", "settings"]);
+// Fleet, Cisco Switches and Wireless used to be separate tabs; old links land on the merged one.
+const TAB_ALIASES = { cisco: "switches", wireless: "switches", fleet: "switches" };
+const resolveTab = (q) => (q && VALID_TABS.has(q) ? q : TAB_ALIASES[q] || null);
 
 export default function SnmpPage() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -101,8 +96,7 @@ export default function SnmpPage() {
   const [selectedPort, setSelectedPort] = useState(null);
   const [portView, setPortView] = useState(DEFAULT_SNMP_GLOBAL.defaultPortView);
   const [tab, setTab] = useState(() => {
-    const q = searchParams.get("tab");
-    return q && VALID_TABS.has(q) ? q : "overview";
+    return resolveTab(searchParams.get("tab")) || "overview";
   });
   const [loading, setLoading] = useState(true);
   const [polling, setPolling] = useState(false);
@@ -113,8 +107,9 @@ export default function SnmpPage() {
   const [globalDraft, setGlobalDraft] = useState(DEFAULT_SNMP_GLOBAL);
   const [wanManagement, setWanManagement] = useState(DEFAULT_WAN_MANAGEMENT);
   const [pollingRouterId, setPollingRouterId] = useState(null);
+  const [connectRouterId, setConnectRouterId] = useState(null);
   const pollInFlight = useRef(false);
-  const profileCountRef = useRef(0);
+  const loadedOnce = useRef(false);
 
   const discovery = useMemo(
     () => loadDiscoverySettingsLocal() || DEFAULT_DISCOVERY_SETTINGS,
@@ -122,12 +117,8 @@ export default function SnmpPage() {
   );
 
   useEffect(() => {
-    profileCountRef.current = state.profiles.length;
-  }, [state.profiles.length]);
-
-  useEffect(() => {
-    const q = searchParams.get("tab");
-    if (q && VALID_TABS.has(q) && q !== tab) setTab(q);
+    const q = resolveTab(searchParams.get("tab"));
+    if (q && q !== tab) setTab(q);
   }, [searchParams, tab]);
 
   const handleTabChange = useCallback(
@@ -142,36 +133,8 @@ export default function SnmpPage() {
     [setSearchParams]
   );
 
-  const ciscoTabPanel = (
-    <TabsContent value="cisco" className="mt-0">
-      <div className="rounded-2xl border border-border overflow-hidden min-h-[calc(100vh-14rem)]">
-        <CiscoSwitchesPage embedded />
-      </div>
-    </TabsContent>
-  );
-
-  const wirelessTabPanel = (
-    <TabsContent value="wireless" className="mt-0">
-      <div className="rounded-2xl border border-border overflow-hidden min-h-[calc(100vh-14rem)]">
-        <CiscoWirelessPage embedded />
-      </div>
-    </TabsContent>
-  );
-
-  const ciscoTabTrigger = (
-    <TabsTrigger value="cisco" className="gap-1.5">
-      <Cpu size={14} /> Cisco Switches
-    </TabsTrigger>
-  );
-
-  const wirelessTabTrigger = (
-    <TabsTrigger value="wireless" className="gap-1.5">
-      <Wifi size={14} /> Wireless
-    </TabsTrigger>
-  );
-
   const load = useCallback(async () => {
-    const showFullPageLoader = profileCountRef.current === 0;
+    const showFullPageLoader = !loadedOnce.current;
     if (showFullPageLoader) setLoading(true);
     try {
       const [swState, eq, wanMgmt] = await Promise.all([
@@ -185,6 +148,7 @@ export default function SnmpPage() {
       setEquipment(eq);
       setWanManagement(wanMgmt || DEFAULT_WAN_MANAGEMENT);
       setSelectedId((id) => id || swState.profiles?.[0]?.id || null);
+      loadedOnce.current = true;
     } catch (err) {
       toast.error(err.message || "Failed to load Core Network");
     } finally {
@@ -212,6 +176,16 @@ export default function SnmpPage() {
   const summary = useMemo(
     () => computeFleetSummary(enriched, state.global),
     [enriched, state.global]
+  );
+
+  const overviewHiddenIds = state.global?.overviewHiddenIds;
+  const overviewDevices = useMemo(
+    () => filterForOverview(enriched, overviewHiddenIds),
+    [enriched, overviewHiddenIds]
+  );
+  const overviewSummary = useMemo(
+    () => computeFleetSummary(overviewDevices, state.global),
+    [overviewDevices, state.global]
   );
 
   const overviewPollMeta = useMemo(() => {
@@ -382,6 +356,20 @@ export default function SnmpPage() {
     }
   };
 
+  const handleSaveOverviewSelection = async (hiddenIds) => {
+    try {
+      const { global } = await saveOverviewHiddenIds(hiddenIds);
+      const patch = { overviewHiddenIds: global.overviewHiddenIds };
+      setState((prev) => ({ ...prev, global: { ...prev.global, ...patch } }));
+      setGlobalDraft((prev) => ({ ...prev, ...patch }));
+      toast.success("Overview updated");
+      return true;
+    } catch (err) {
+      toast.error(err.message || "Could not save the overview selection");
+      return false;
+    }
+  };
+
   const handleExport = () => {
     const csv = exportPortsCsv(enriched);
     downloadCsv(`waveguard-ports-${new Date().toISOString().slice(0, 10)}.csv`, csv);
@@ -451,6 +439,39 @@ export default function SnmpPage() {
     pollRouterForWan(profileIdForEquipment(eq.id)).catch(() => {});
   };
 
+  /** Save a WAN router's address and login, then read it once; throws when it can't be read. */
+  const handleConnectWanRouter = async (eq, { ip, username, password }) => {
+    if (ip !== getEquipmentIp(eq)) await updateEquipment(eq.id, { ip });
+    const nextEq = { ...eq, ip };
+    setEquipment((prev) => prev.map((e) => (e.id === eq.id ? nextEq : e)));
+    const existing = state.profiles.find((p) => p.equipmentId === eq.id);
+    const base = existing || buildFleetProfileForEquipment(nextEq, { forceWanRouter: true });
+    const profile = {
+      ...base,
+      enabled: true,
+      deviceRole: "wan_router",
+      browserLogin: {
+        ...base.browserLogin,
+        loginUrl: `https://${ip}/`,
+        username,
+        password: password || base.browserLogin?.password || "",
+      },
+    };
+    await persistProfiles(
+      existing
+        ? state.profiles.map((p) => (p.id === existing.id ? profile : p))
+        : [...state.profiles, profile]
+    );
+    const res = await pollSwitch(eq.id);
+    if (res.profile) {
+      setState((prev) => ({
+        ...prev,
+        profiles: prev.profiles.map((p) => (p.id === res.profile.id ? res.profile : p)),
+      }));
+    }
+    if (res.error) throw new Error(res.error);
+  };
+
   const handleUnassignWanRouter = async (equipmentId) => {
     if (!equipmentId) return;
     const nextWan = {
@@ -476,7 +497,8 @@ export default function SnmpPage() {
           ...prev,
           profiles: prev.profiles.map((p) => (p.id === res.profile.id ? res.profile : p)),
         }));
-        toast.success("WAN router polled successfully");
+        if (res.error) toast.error(res.error);
+        else toast.success("WAN router polled successfully");
       }
     } catch (err) {
       toast.error(err.message || "Poll failed");
@@ -484,6 +506,45 @@ export default function SnmpPage() {
       setPollingRouterId(null);
     }
   };
+
+  const glance = (
+    <NetworkAtAGlance
+      enriched={overviewDevices}
+      hiddenCount={enriched.length - overviewDevices.length}
+      onOpenSwitches={() => handleTabChange("switches")}
+      onOpenWan={() => handleTabChange("wan")}
+    />
+  );
+
+  const switchesTab = (
+    <SwitchesAndWirelessTab
+      enriched={enriched}
+      equipment={equipment}
+      selectedId={selectedId}
+      onSelect={(id) => {
+        setSelectedId(id);
+        setSelectedPort(null);
+      }}
+      onRemoveFromFleet={removeFromFleet}
+      onChanged={load}
+      renderFleetWorkspace={(sw) => (
+        <SnmpSwitchWorkspace
+          sw={sw}
+          equipment={equipment}
+          portView={portView}
+          onPortViewChange={setPortView}
+          showInactivePorts={state.global?.showInactivePorts !== false}
+          selectedPort={selectedPort}
+          onSelectPort={setSelectedPort}
+          polling={polling}
+          testingPort={testingPort}
+          onPoll={runPollOne}
+          onTestPort={runTestPort}
+          onEditSettings={() => setEditProfile(sw)}
+        />
+      )}
+    />
+  );
 
   if (loading) {
     return (
@@ -515,7 +576,7 @@ export default function SnmpPage() {
             Core Network
           </h1>
           <p className="text-sm text-muted-foreground mt-0.5">
-            Managed switches, Cisco Catalyst fleet, WAN routers, and firewalls — health, interfaces, and cable faults
+            Switches, wireless controllers, WAN routers and firewalls in one place: ports, traffic and management
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -553,10 +614,8 @@ export default function SnmpPage() {
               <LayoutDashboard size={14} /> Overview
             </TabsTrigger>
             <TabsTrigger value="switches" className="gap-1.5">
-              <Server size={14} /> Fleet
+              <Server size={14} /> Switches
             </TabsTrigger>
-            {ciscoTabTrigger}
-            {wirelessTabTrigger}
             <TabsTrigger value="wan" className="gap-1.5">
               <Globe size={14} /> WAN Management
             </TabsTrigger>
@@ -568,16 +627,14 @@ export default function SnmpPage() {
             </TabsTrigger>
           </TabsList>
 
-          <TabsContent value="overview" className="mt-0">
-            <EmptyFleetPrompt onRegister={openAddModal} />
+          <TabsContent value="overview" className="mt-0 space-y-6">
+            {glance}
+            <EmptyFleetPrompt onRegister={() => handleTabChange("switches")} />
           </TabsContent>
 
           <TabsContent value="switches" className="mt-0">
-            <EmptyFleetPrompt onRegister={openAddModal} />
+            {switchesTab}
           </TabsContent>
-
-          {ciscoTabPanel}
-          {wirelessTabPanel}
 
           <TabsContent value="wan" className="mt-0">
             <SnmpWanManagementPanel
@@ -588,6 +645,7 @@ export default function SnmpPage() {
               onAssignRouter={handleAssignWanRouter}
               onUnassignRouter={handleUnassignWanRouter}
               onPollRouter={pollRouterForWan}
+              onConnectRouter={setConnectRouterId}
               pollingRouterId={pollingRouterId}
               onSelectRouter={goToRouter}
             />
@@ -614,10 +672,8 @@ export default function SnmpPage() {
               <LayoutDashboard size={14} /> Overview
             </TabsTrigger>
             <TabsTrigger value="switches" className="gap-1.5">
-              <Server size={14} /> Fleet
+              <Server size={14} /> Switches
             </TabsTrigger>
-            {ciscoTabTrigger}
-            {wirelessTabTrigger}
             <TabsTrigger value="wan" className="gap-1.5">
               <Globe size={14} /> WAN Management
             </TabsTrigger>
@@ -635,109 +691,40 @@ export default function SnmpPage() {
           </TabsList>
 
           <TabsContent value="overview" className="mt-0 space-y-8">
-            <SnmpFleetOverview
-              summary={summary}
-              enriched={enriched}
-              onSelectSwitch={(id) => goToSwitch(id)}
-              onRemoveDevice={removeFromFleet}
+            <OverviewSwitchPicker
+              devices={enriched}
+              hiddenIds={overviewHiddenIds || []}
+              onSave={handleSaveOverviewSelection}
             />
-            <SnmpPortMapPanel
-              enriched={enriched}
-              onPoll={() => runPollAll(false)}
-              polling={polling}
-              pollMeta={overviewPollMeta}
-              discoverySnmpEnabled={discovery.snmpEnabled}
-              onPortClick={(switchId, port) => goToSwitch(switchId, port.port)}
-              onRemoveDevice={removeFromFleet}
-            />
+            {glance}
+            {overviewDevices.length === 0 ? (
+              <p className="text-sm text-muted-foreground text-center py-12 rounded-xl border border-dashed border-border">
+                No switches selected. Use Choose switches to pick the ones to show here.
+              </p>
+            ) : (
+              <>
+                <SnmpFleetOverview
+                  summary={overviewSummary}
+                  enriched={overviewDevices}
+                  onSelectSwitch={(id) => goToSwitch(id)}
+                  onRemoveDevice={removeFromFleet}
+                />
+                <SnmpPortMapPanel
+                  enriched={overviewDevices}
+                  onPoll={() => runPollAll(false)}
+                  polling={polling}
+                  pollMeta={overviewPollMeta}
+                  discoverySnmpEnabled={discovery.snmpEnabled}
+                  onPortClick={(switchId, port) => goToSwitch(switchId, port.port)}
+                  onRemoveDevice={removeFromFleet}
+                />
+              </>
+            )}
           </TabsContent>
 
           <TabsContent value="switches" className="mt-0">
-            <div className="grid lg:grid-cols-[260px_1fr] gap-5">
-              <aside className="space-y-2">
-                <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide px-1">
-                  Fleet ({enriched.length})
-                </p>
-                {enriched.map((sw) => {
-                  const up = sw.ports.filter((p) => p.status === "up").length;
-                  return (
-                    <div
-                      key={sw.id}
-                      className={`relative rounded-xl border border-border border-l-4 transition-all ${
-                        HEALTH_BORDER[sw.health?.status] || HEALTH_BORDER.unknown
-                      } ${selected?.id === sw.id ? "bg-primary/10 ring-1 ring-primary/30" : "bg-card/40 hover:bg-secondary/30"}`}
-                    >
-                    <div
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => {
-                        setSelectedId(sw.id);
-                        setSelectedPort(null);
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") {
-                          setSelectedId(sw.id);
-                          setSelectedPort(null);
-                        }
-                      }}
-                      className="w-full text-left p-3 cursor-pointer pr-10"
-                    >
-                      <div className="flex items-center gap-2">
-                        <p className="font-medium text-sm truncate flex-1">{sw.displayName}</p>
-                        {sw.roleLabel && (
-                          <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-secondary text-muted-foreground shrink-0">
-                            {sw.roleLabel}
-                          </span>
-                        )}
-                        {sw.deviceRole === "wan_router" && (
-                          <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-primary/15 text-primary border border-primary/25 shrink-0">
-                            WAN
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-xs font-mono text-muted-foreground">{sw.ip || "No IP"}</p>
-                      {sw.model && (
-                        <p className="text-xs font-mono text-muted-foreground/80 truncate">{sw.model}</p>
-                      )}
-                      <p className="text-xs text-muted-foreground mt-1">
-                        {sw.deviceRole === "wan_router" ? "Configured in WAN Management" : sw.ports.length ? `${up}/${sw.ports.length} up` : "Not polled"}
-                        {sw.enabled === false && " · Disabled"}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      title="Remove from fleet"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        removeFromFleet(sw.id);
-                      }}
-                      className="absolute top-2 right-2 p-1.5 rounded-lg text-muted-foreground hover:text-red-400 hover:bg-red-500/10"
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                    </div>
-                  );
-                })}
-              </aside>
-              <SnmpSwitchWorkspace
-                sw={selected}
-                equipment={equipment}
-                portView={portView}
-                onPortViewChange={setPortView}
-                showInactivePorts={state.global?.showInactivePorts !== false}
-                selectedPort={selectedPort}
-                onSelectPort={setSelectedPort}
-                polling={polling}
-                testingPort={testingPort}
-                onPoll={runPollOne}
-                onTestPort={runTestPort}
-                onEditSettings={() => setEditProfile(selected)}
-              />
-            </div>
+            {switchesTab}
           </TabsContent>
-
-          {ciscoTabPanel}
-          {wirelessTabPanel}
 
           <TabsContent value="wan" className="mt-0">
             <SnmpWanManagementPanel
@@ -748,6 +735,7 @@ export default function SnmpPage() {
               onAssignRouter={handleAssignWanRouter}
               onUnassignRouter={handleUnassignWanRouter}
               onPollRouter={pollRouterForWan}
+              onConnectRouter={setConnectRouterId}
               pollingRouterId={pollingRouterId}
               onSelectRouter={goToRouter}
             />
@@ -767,6 +755,15 @@ export default function SnmpPage() {
             />
           </TabsContent>
         </Tabs>
+      )}
+
+      {connectRouterId && equipment.some((e) => e.id === connectRouterId) && (
+        <WanRouterConnectModal
+          equipment={equipment.find((e) => e.id === connectRouterId)}
+          profile={state.profiles.find((p) => p.equipmentId === connectRouterId)}
+          onConnect={handleConnectWanRouter}
+          onClose={() => setConnectRouterId(null)}
+        />
       )}
 
       {showAdd && (
@@ -811,22 +808,16 @@ export default function SnmpPage() {
             }
             let profileToSave = draft;
             if (draft.browserLogin && (draft.browserLogin.username || draft.browserLogin.password)) {
-              const creds = await listCredentials();
-              const platform = draft.integrationVendor === "peplink" ? "peplink" : "web";
-              const { credentials, credentialId } = upsertEquipmentCredential(
-                creds,
-                draft.equipmentId,
-                {
-                  platform,
-                  loginUrl: draft.browserLogin.loginUrl,
-                  username: draft.browserLogin.username,
-                  password: draft.browserLogin.password,
-                  host: equipmentPatch?.ip || getEquipmentIp(eq),
-                  label: `${equipmentPatch?.name || eq?.name || "Device"} — browser`,
-                },
-                `${equipmentPatch?.name || eq?.name} login`
-              );
-              await saveCredentials(credentials);
+              const { credentialId } = await saveDeviceLogin({
+                equipmentId: draft.equipmentId,
+                platform: draft.integrationVendor === "peplink" ? "peplink" : "web",
+                loginUrl: draft.browserLogin.loginUrl,
+                username: draft.browserLogin.username,
+                password: draft.browserLogin.password,
+                passwordChanged: draft.browserLogin.password !== editProfile.browserLogin?.password,
+                host: equipmentPatch?.ip || getEquipmentIp(eq),
+                label: `${equipmentPatch?.name || eq?.name || "Device"} login`,
+              });
               profileToSave = {
                 ...draft,
                 browserLogin: { ...draft.browserLogin, credentialId },

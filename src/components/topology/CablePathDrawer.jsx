@@ -29,7 +29,7 @@ export default function CablePathDrawer({ fromDevice, toDevice, onSave, onClose 
       initial={{ opacity: 0, x: 40 }}
       animate={{ opacity: 1, x: 0 }}
       exit={{ opacity: 0, x: 40 }}
-      className="w-80 flex-shrink-0 border-l border-border bg-card/95 backdrop-blur-xl flex flex-col overflow-y-auto"
+      className="absolute inset-y-0 right-0 z-40 w-full max-w-xs md:static md:w-72 flex-shrink-0 border-l border-border bg-card flex flex-col overflow-y-auto"
     >
       {/* Header */}
       <div className="flex items-center justify-between px-4 py-3 border-b border-border">

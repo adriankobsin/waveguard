@@ -42,6 +42,15 @@ function normalizeMac(mac) {
   return String(mac).toUpperCase().replace(/-/g, ":");
 }
 
+/** Catalyst APs number radios 2.4 GHz, 5 GHz, then 6 GHz (tri-band models). */
+function bandFromSlot(slot, radioCount) {
+  const n = Number(slot);
+  if (n === 0) return "2.4 GHz";
+  if (n === 1) return "5 GHz";
+  if (n === 2 && radioCount >= 3) return "6 GHz";
+  return null;
+}
+
 function apIdFromMac(mac) {
   return normalizeMac(mac).replace(/:/g, "").toLowerCase() || `ap-${Date.now()}`;
 }
@@ -248,7 +257,10 @@ export function buildWlcSnapshot(raw, conn = {}) {
       wtpMac,
       ethMac,
       status,
-      joinError: join?.joinError || null,
+      // The join stats keep the last disconnect reason even after the AP has
+      // rejoined; it is only an active problem while the AP is offline.
+      joinError: status !== "online" ? join?.joinError || null : null,
+      lastDisconnectReason: join?.joinError || null,
       ip: apIpData?.["ap-ip-addr"] || apIpData?.apIpAddr || join?.apIp || null,
       model:
         deviceDetail?.["static-info"]?.["ap-models"]?.model ||
@@ -266,7 +278,7 @@ export function buildWlcSnapshot(raw, conn = {}) {
       policyTag: tagInfo?.["resolved-policy-tag"] || tagInfo?.resolvedPolicyTag || null,
       radios: radios.map((r) => ({
         slot: r.slot ?? r["radio-slot-id"] ?? 0,
-        band: r.band || r["radio-band"] || null,
+        band: r.band || r["radio-band"] || bandFromSlot(r.slot ?? r["radio-slot-id"] ?? 0, radios.length),
         channel: r.channel ?? r["curr-freq"] ?? null,
         txPower: r.txPower ?? r["current-tx-power-level"] ?? null,
         clientCount: r.clientCount ?? r["stations"] ?? null,

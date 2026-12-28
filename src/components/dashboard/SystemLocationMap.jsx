@@ -1,9 +1,18 @@
-import { useEffect } from "react";
-import { MapContainer, TileLayer, Marker, useMap } from "react-leaflet";
+import { Suspense, lazy, useEffect, useState } from "react";
+import { AttributionControl, MapContainer, Marker, useMap } from "react-leaflet";
 import L from "leaflet";
 import markerIcon2x from "leaflet/dist/images/marker-icon-2x.png";
 import markerIcon from "leaflet/dist/images/marker-icon.png";
 import markerShadow from "leaflet/dist/images/marker-shadow.png";
+import { useTheme } from "@/contexts/ThemeContext";
+
+// MapLibre is large, so it is only fetched when a map is shown.
+const VectorBaseLayer = lazy(() => import("./VectorBaseLayer"));
+
+const STATUS_MESSAGES = {
+  offline: "Map unavailable: the map server can't be reached. Retrying…",
+  unsupported: "Map unavailable: this browser has no WebGL support.",
+};
 
 const defaultIcon = L.icon({
   iconUrl: markerIcon,
@@ -40,34 +49,45 @@ export default function SystemLocationMap({
   compact = false,
   className = "",
 }) {
+  const { theme } = useTheme();
+  const [status, setStatus] = useState("loading");
   const mapCenter = hasCoords ? [latitude, longitude] : center || [51.505, -0.09];
   const mapZoom = hasCoords ? zoom : 3;
 
   return (
-    <MapContainer
-      center={mapCenter}
-      zoom={mapZoom}
-      scrollWheelZoom={!compact}
-      dragging={!compact}
-      zoomControl={!compact}
-      className={`h-full w-full z-0 ${className}`}
-      style={{ minHeight: compact ? "140px" : "360px" }}
-    >
-      <TileLayer
-        attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
-        url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-      />
-      {hasCoords && (
-        <>
-          <Marker position={[latitude, longitude]} />
-          <MapViewUpdater
-            latitude={latitude}
-            longitude={longitude}
-            zoom={mapZoom}
-            active={active}
-          />
-        </>
+    <div className="relative h-full w-full">
+      <MapContainer
+        center={mapCenter}
+        zoom={mapZoom}
+        scrollWheelZoom={!compact}
+        dragging={!compact}
+        zoomControl={!compact}
+        attributionControl={false}
+        className={`h-full w-full z-0 ${className}`}
+        style={{ minHeight: compact ? "140px" : "360px", background: "hsl(var(--muted))" }}
+      >
+        {/* prefix={false} drops Leaflet's own logo and link; the map data credits stay. */}
+        <AttributionControl prefix={false} />
+        <Suspense fallback={null}>
+          <VectorBaseLayer theme={theme} onStatus={setStatus} />
+        </Suspense>
+        {hasCoords && (
+          <>
+            <Marker position={[latitude, longitude]} />
+            <MapViewUpdater
+              latitude={latitude}
+              longitude={longitude}
+              zoom={mapZoom}
+              active={active}
+            />
+          </>
+        )}
+      </MapContainer>
+      {STATUS_MESSAGES[status] && (
+        <p className="absolute inset-x-0 top-0 z-10 bg-background/80 px-2 py-1 text-center text-[10px] text-muted-foreground">
+          {STATUS_MESSAGES[status]}
+        </p>
       )}
-    </MapContainer>
+    </div>
   );
 }

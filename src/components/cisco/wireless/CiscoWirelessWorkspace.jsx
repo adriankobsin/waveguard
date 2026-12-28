@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Loader2, RefreshCw, Wifi, Radio, Bell } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { pollCiscoWlcSnapshot } from "@/api/ciscoWlcApi";
@@ -8,6 +8,9 @@ import CiscoAccessPointTable from "./CiscoAccessPointTable";
 import CiscoAccessPointDetail from "./CiscoAccessPointDetail";
 import CiscoWlanTable from "./CiscoWlanTable";
 import CiscoWirelessAlertsPanel from "./CiscoWirelessAlertsPanel";
+import { useSystemDataOptional } from "@/contexts/SystemDataContext";
+import { listMonitors } from "@/api/standaloneApi";
+import { mergeAccessPoints, findSwitchPort } from "@/lib/wireless/apTroubleshoot";
 
 export default function CiscoWirelessWorkspace({ controllerRecord }) {
   const [snapshot, setSnapshot] = useState(controllerRecord?.lastSnapshot || null);
@@ -15,6 +18,27 @@ export default function CiscoWirelessWorkspace({ controllerRecord }) {
   const [pollError, setPollError] = useState(null);
   const [selectedAp, setSelectedAp] = useState(null);
   const [workspaceTab, setWorkspaceTab] = useState("overview");
+  const [monitors, setMonitors] = useState([]);
+  const systemData = useSystemDataOptional();
+  const equipment = systemData?.sources?.equipment;
+  const switchProfiles = systemData?.sources?.snmpSwitches?.profiles;
+
+  useEffect(() => {
+    const load = () => listMonitors().then((r) => setMonitors(r.monitors || [])).catch(() => {});
+    load();
+    const id = setInterval(load, 60_000);
+    return () => clearInterval(id);
+  }, []);
+
+  // Every AP: what the WLC reports, plus inventory APs it doesn't know, with ping and switch port.
+  const accessPoints = useMemo(() => {
+    const eqById = new Map((equipment || []).map((e) => [e.id, e]));
+    return mergeAccessPoints({ wlcAps: snapshot?.accessPoints || [], equipment: equipment || [], monitors }).map((ap) => ({
+      ...ap,
+      switchPort: findSwitchPort(ap, switchProfiles || [], eqById),
+    }));
+  }, [snapshot?.accessPoints, equipment, monitors, switchProfiles]);
+  const notJoined = accessPoints.filter((a) => a.wlcState === "not-joined" || a.wlcState === "down").length;
 
   useEffect(() => {
     setSnapshot(controllerRecord?.lastSnapshot || null);
@@ -100,6 +124,9 @@ export default function CiscoWirelessWorkspace({ controllerRecord }) {
             </TabsTrigger>
             <TabsTrigger value="aps" className="gap-1.5 text-xs">
               <Radio size={12} /> Access points
+              {notJoined > 0 && (
+                <span className="ml-1 px-1.5 rounded-full bg-red-500/15 text-red-400 text-[10px]">{notJoined} offline</span>
+              )}
             </TabsTrigger>
             <TabsTrigger value="ssids" className="gap-1.5 text-xs">
               <Wifi size={12} /> SSIDs
@@ -114,7 +141,7 @@ export default function CiscoWirelessWorkspace({ controllerRecord }) {
           </TabsContent>
           <TabsContent value="aps" className="mt-0">
             <CiscoAccessPointTable
-              accessPoints={snapshot?.accessPoints || []}
+              accessPoints={accessPoints}
               onSelectAp={setSelectedAp}
             />
           </TabsContent>
@@ -133,7 +160,10 @@ export default function CiscoWirelessWorkspace({ controllerRecord }) {
             className="fixed inset-0 bg-black/40 z-40"
             onClick={() => setSelectedAp(null)}
           />
-          <CiscoAccessPointDetail ap={selectedAp} onClose={() => setSelectedAp(null)} />
+          <CiscoAccessPointDetail
+            ap={accessPoints.find((a) => a.key === selectedAp.key) || selectedAp}
+            onClose={() => setSelectedAp(null)}
+          />
         </>
       )}
     </div>

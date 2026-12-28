@@ -1,8 +1,10 @@
 export const CREDENTIALS_VAULT_KEY = "device-credentials-vault";
-export const CREDENTIALS_CHANGED_EVENT = "waveguard-credentials-changed";
 
 export const CREDENTIAL_PLATFORMS = [
+  { id: "wifi", label: "Wi-Fi network" },
   { id: "web", label: "Web / browser" },
+  { id: "online", label: "Online account" },
+  { id: "computer", label: "Computer / server" },
   { id: "peplink", label: "Peplink" },
   { id: "cisco", label: "Cisco" },
   { id: "cisco_wlc", label: "Cisco WLC (RESTCONF)" },
@@ -23,7 +25,9 @@ export const DEFAULT_BROWSER_LOGIN = {
 };
 
 function normId() {
-  return `cred-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`;
+  // randomUUID does not exist in browsers on a plain http address.
+  const random = globalThis.crypto?.randomUUID?.() || Math.random().toString(36).slice(2);
+  return `cred-${Date.now()}-${random.slice(0, 8)}`;
 }
 
 export function normalizeCredential(raw) {
@@ -57,23 +61,6 @@ export function normalizeBrowserLogin(raw) {
 export function normalizeCredentialsVault(raw) {
   const list = Array.isArray(raw) ? raw : raw?.credentials || raw?.items || [];
   return list.map(normalizeCredential).filter(Boolean);
-}
-
-export function loadCredentialsLocal() {
-  try {
-    const raw = localStorage.getItem(CREDENTIALS_VAULT_KEY);
-    if (!raw) return [];
-    return normalizeCredentialsVault(JSON.parse(raw));
-  } catch {
-    return [];
-  }
-}
-
-export function saveCredentialsLocal(credentials) {
-  const normalized = normalizeCredentialsVault(credentials);
-  localStorage.setItem(CREDENTIALS_VAULT_KEY, JSON.stringify(normalized));
-  window.dispatchEvent(new CustomEvent(CREDENTIALS_CHANGED_EVENT, { detail: normalized }));
-  return normalized;
 }
 
 /** Upsert credential linked to equipment; returns credential id. */
@@ -119,6 +106,8 @@ export function linkCredentialsToEquipment(credentials, equipmentList = []) {
   }
 
   return (credentials || []).map((cred) => {
+    // A Wi-Fi network is not one device, and its name can match one by accident.
+    if (cred.platform === "wifi") return cred;
     const nameKey = (cred.equipmentName || cred.label || "").trim().toLowerCase().replace(/\s+login$/i, "");
     let eq = nameKey ? byName.get(nameKey) : null;
     if (!eq && cred.host) eq = byIp.get(cred.host.trim());

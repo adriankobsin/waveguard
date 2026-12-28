@@ -1,6 +1,7 @@
 import * as XLSX from "xlsx";
 import {
   extractCredentialsFromSheetRows,
+  extractWifiNetworks,
   dedupeExtractedCredentials,
 } from "@/lib/credentials/extractCredentials.js";
 import { normalizeCredentialsVault } from "@/lib/credentials/credentialsVault.js";
@@ -33,6 +34,7 @@ export function parseCredentialsDocument(buffer, filename = "") {
       raw: false,
     });
     extracted.push(...extractCredentialsFromSheetRows(sheetName, rows));
+    extracted.push(...extractWifiNetworks(sheetName, rows).credentials);
   }
 
   return dedupeExtractedCredentials(extracted).map((c) => ({
