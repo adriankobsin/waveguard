@@ -111,6 +111,7 @@ import { createAuth, sanitizeUser } from "./lib/auth.js";
 import { registerStandaloneFeatures, serveFrontend } from "./lib/standalone.js";
 import { repairEquipmentData } from "./lib/dataRepair.js";
 import { createAccounts, registerAccountRoutes, isVaultSetting, withoutVault, redactBackup } from "./lib/accounts.js";
+import { createDeckMap, registerDeckMapRoutes } from "./lib/deckMap.js";
 import { addClient, broadcast, clientCount } from "./events.js";
 import { listLanIPv4Addresses, buildPublicOrigin } from "./lanAccess.js";
 import { getDb, seedTypes, listTypes, listConfigs, getConfig, createConfig, updateConfig, deleteConfig, logEvent, getLogs, getDashboardStats, getCategories } from "./db/database.js";
@@ -280,6 +281,10 @@ auth.registerRoutes(app);
 // ---- Accounts & Passwords ----
 const accounts = createAccounts(db);
 registerAccountRoutes(app, { accounts, auth, save: () => queueSave(db), broadcast });
+
+// ---- Deck Map drawings ----
+const deckMap = createDeckMap(db, { dir: config.deckDrawingsDir });
+registerDeckMapRoutes(app, deckMap);
 
 // ---- Helpers ----
 function enrichEquipmentMeta(item) {
@@ -3629,6 +3634,7 @@ function collectBackupSnapshot() {
     equipment: Array.isArray(db.equipment) ? db.equipment : [],
     actionLogs: Array.isArray(db.actionLogs) ? db.actionLogs : [],
     rackLayouts: Array.isArray(db.rackLayouts) ? db.rackLayouts : [],
+    deckMap: deckMap.snapshot(),
     exportedAt: new Date().toISOString(),
   };
 }
@@ -3649,6 +3655,7 @@ function handlePlatformReset(req, res) {
     });
   }
   applyFactoryResetToDb(db);
+  deckMap.prune();
   standalone?.reload();
   console.log("[platform] Factory reset applied — operational data cleared");
   res.json({
@@ -3707,6 +3714,7 @@ app.post("/api/apps/:appId/backups/:id/restore", (req, res) => {
   if (Array.isArray(snap?.equipment)) db.equipment = snap.equipment;
   if (Array.isArray(snap?.actionLogs)) db.actionLogs = snap.actionLogs;
   if (Array.isArray(snap?.rackLayouts)) db.rackLayouts = snap.rackLayouts;
+  if (snap?.deckMap) deckMap.restore(snap.deckMap);
   queueSave(db);
   res.json({ success: true, message: "Configuration and cable data restored" });
 });

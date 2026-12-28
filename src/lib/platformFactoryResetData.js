@@ -180,4 +180,5 @@ export function applyFactoryResetToDb(db) {
   db.configBackups = [];
   db.notificationChannels = [];
   db.accountLog = [];
+  db.deckMap = null;
 }

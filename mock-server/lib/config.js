@@ -40,6 +40,7 @@ export const config = {
   dataPath: process.env.WAVEGUARD_DATA_PATH || path.join(dataDir, "waveguard-data.json"),
   uploadsDir: process.env.WAVEGUARD_UPLOADS_DIR || path.join(dataDir, "uploads"),
   capturesDir: process.env.WAVEGUARD_CAPTURES_DIR || path.join(dataDir, "captures"),
+  deckDrawingsDir: path.join(dataDir, "deck-drawings"),
   configBackupsDir: path.join(dataDir, "config-backups"),
   /** Built front end (npm run build). Served by this process when present. */
   staticDir: process.env.WAVEGUARD_STATIC_DIR || defaultStatic,

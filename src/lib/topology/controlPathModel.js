@@ -40,7 +40,7 @@ function deckFromText(value) {
 }
 
 /** Patch-panel outlets and imported header rows are not devices. */
-function isNotADevice(e) {
+export function isNotADevice(e) {
   return e.importSource?.sheet === "Patch Panels" || /-PP\d+-P\d+$/i.test(e.name || "") || e.waveguardClassification === "ignored";
 }
 
