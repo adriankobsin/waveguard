@@ -48,7 +48,7 @@ The installer sets up Node.js, the network tools (nmap, arp-scan, tshark, lldpd,
 | **Security** | Per-person accounts with roles (admin / technician / crew / viewer), hashed passwords, HttpOnly sessions, login rate-limiting, device passwords encrypted at rest |
 | **Dashboard** | Real-time status overview with customisable widgets — device health, alerts, **WAN status (live public IP, gateway latency, speed test)**, **Lutron processor + lights**, **Cisco switch fleet**, network stats |
 | **Topology** | Filterable equipment list with per-device scan/edit, path tracing, groups, CSV import. Full SNMP scan only on **Refresh** |
-| **Topology — Deck / Rack / AV / Control** | Deck floor plans, rack elevation designer, AV signal flow, control-path diagrams |
+| **Topology — Deck / Rack / AV / Control** | GA drawings with placed devices and layers, rack elevation designer, AV signal flow, control-path diagrams |
 | **Core Network (SNMP)** | Live switch port status, connected device detection, cable fault hints, VLAN / PoE / speed display, **WAN management**, and **Cisco Switches** (Catalyst 1300 / CBS350 over SSH + SNMP) |
 | **Discovery** | Subnet scans (ping / ARP / full / SNMP), **browsable scan history sidebar**, auto-classify discovered devices, register to inventory |
 | **Diagnoses** | Aggregated diagnostic findings from every subsystem — network, SNMP, WAN, lighting (processor offline, zone rejected, zone unreachable). Severity-coded with acknowledgement |

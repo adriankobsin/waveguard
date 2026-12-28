@@ -31,6 +31,7 @@ export function extractPersistentState(db) {
     configBackups: db.configBackups || [],
     backups: db.backups || [],
     accountLog: db.accountLog || [],
+    deckMap: db.deckMap || null,
   };
 }
 
